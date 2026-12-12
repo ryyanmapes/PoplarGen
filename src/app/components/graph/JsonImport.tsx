@@ -19,6 +19,7 @@ function typeOf(json: Record<string, unknown>) {
  * next to its type, and the versions before it in `config`.
  */
 export function describeJson(kind: Exclude<ItemKind, 'template'>, json: unknown, format: GraphFormat, types?: string[]): string {
+	const noun = kind === 'placer' ? 'placed feature' : kind === 'pool' ? 'template pool' : kind
 	const modern = format === 'modern'
 	// A file of another kind has a type as well, but not one that this kind has
 	const known = (value: Record<string, unknown>, what: string) => {
@@ -42,7 +43,7 @@ export function describeJson(kind: Exclude<ItemKind, 'template'>, json: unknown,
 		}
 		throw new Error(`This is not a ${ruleName(format)}: that is an object with a type`)
 	}
-	if (!isObject(json)) throw new Error(`This is not a ${kind === 'placer' ? 'placed feature' : kind}: that is an object`)
+	if (!isObject(json)) throw new Error(`This is not a ${noun}: that is an object`)
 	if (kind === 'noise') {
 		const old = json.firstOctave !== undefined
 		const recent = json.base_octave !== undefined || json.octave_count !== undefined
@@ -54,6 +55,19 @@ export function describeJson(kind: Exclude<ItemKind, 'template'>, json: unknown,
 	if (kind === 'placer') {
 		if (json.feature === undefined) throw new Error('This is not a placed feature: it names no feature')
 		return typeof json.feature === 'string' ? `Places ${json.feature}` : `Places a feature${isObject(json.feature) && typeOf(json.feature) ? ` of the type ${typeOf(json.feature)}` : ''} that is written out in it`
+	}
+	if (kind === 'pool') {
+		if (!Array.isArray(json.elements)) throw new Error('This is not a template pool: it has no list of elements')
+		const pieces = json.elements.length
+		return `A template pool with ${pieces} ${pieces === 1 ? 'entry' : 'entries'}`
+	}
+	if (kind === 'structure') {
+		const type = typeOf(json)
+		if (!type) throw new Error('This is not a structure: it has no type')
+		if (json.start_pool === undefined && type === 'jigsaw') throw new Error('This is not a structure: it has the type jigsaw and names no start pool')
+		// Only structures that are put together from templates can be shown. The others are still kept and exported as they are.
+		return type === 'jigsaw' ? `A structure that starts from the pool ${typeof json.start_pool === 'string' ? json.start_pool : 'that is written out in it'}`
+			: `A structure of the type ${type}, which the code of the game builds, so the editor cannot show it`
 	}
 	const type = typeOf(json)
 	if (!type) throw new Error(`This is not a ${kind}: it has no type`)

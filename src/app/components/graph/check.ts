@@ -48,6 +48,9 @@ const FOLDERS: [string, string][] = [
 	['worldgen/configured_feature', 'worldgen/configured_feature'],
 	['worldgen/feature', 'worldgen/feature'],
 	['worldgen/placed_feature', 'worldgen/placed_feature'],
+	['worldgen/template_pool', 'worldgen/template_pool'],
+	['worldgen/structure_set', 'worldgen/structure_set'],
+	['worldgen/structure', 'worldgen/structure'],
 	['worldgen/biome', 'worldgen/biome'],
 	['structures', 'structure'],
 	['structure', 'structure'],
@@ -111,6 +114,27 @@ function lint(value: unknown, path: Path, modern: boolean, report: (level: Findi
 	}
 	if (type === 'simple_random_selector' && Array.isArray(value.features) && value.features.length === 0) {
 		report('error', [...path, 'features'], 'A selector without features has nothing to pick from, which crashes the game when it is placed.')
+	}
+
+	if (type === 'jigsaw' && value.start_pool !== undefined) {
+		// The terrain bends up to twelve blocks around a structure, which counts for how far it may reach
+		const distance = value.max_distance_from_center
+		const reach = typeof distance === 'number' ? distance : isObj(distance) && typeof distance.horizontal === 'number' ? distance.horizontal : undefined
+		const adapts = value.terrain_adaptation !== undefined && shortId(value.terrain_adaptation) !== 'none'
+		if (reach !== undefined && adapts && reach + 12 > 128) {
+			report('error', [...path, 'max_distance_from_center'],
+				`A structure that shapes the terrain around it can reach 116 blocks from its middle at most, and this says ${reach}. The game refuses the pack. Lower the distance, or set the terrain adaptation to none.`)
+		}
+		const most = modern ? 20 : 7
+		if (typeof value.size === 'number' && (value.size < 0 || value.size > most)) {
+			report('error', [...path, 'size'], `The size is how many pieces deep the structure grows from its start, from 0 to ${most}. The game refuses ${value.size}.`)
+		}
+	}
+	if (Array.isArray(value.elements) && value.fallback !== undefined && value.elements.length === 0) {
+		report('warning', [...path, 'elements'], 'This pool has no pieces, so a jigsaw block that picks from it stays empty.')
+	}
+	if (shortId(value.type) === 'random_spread' && typeof value.spacing === 'number' && typeof value.separation === 'number' && value.spacing <= value.separation) {
+		report('error', path, `The spacing (${value.spacing}) has to be larger than the separation (${value.separation}). The game refuses the pack.`)
 	}
 
 	const min = value.min_inclusive
@@ -238,7 +262,7 @@ export async function checkFormat(service: SpyglassService, version: GraphVersio
 				if (registry !== undefined) {
 					// The checker does not know what the pack brings. What a pack fills is looked at below.
 					if (isFilledByPacks(registry) || exists(registry, fullId(node.value))) continue
-					if (registry === 'structure') message = `${message}. Neither the pack nor the game has it, so the feature has nothing to place.`
+					if (registry === 'structure') message = `${message}. Neither the pack nor the game has it, so there is nothing to place.`
 				}
 			}
 			findings.push({ level, path: file.path, where, message })

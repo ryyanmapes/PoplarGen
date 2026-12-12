@@ -7,7 +7,7 @@ import { Ico } from './icons.jsx'
 import type { ItemSource, Own } from './items.js'
 import { blankItem, copyId, countOwn, fetchVanillaItem, freeItemId, fullId, mainImportId, ownField, planImport, sourceOf } from './items.js'
 import type { GraphVersion } from './presets.js'
-import { isValidId, loadedPreset, loadPreset } from './presets.js'
+import { isValidId, lacksPieces, loadedPreset, loadPreset, loadPresetPieces } from './presets.js'
 import { JsonImport } from './JsonImport.jsx'
 import { ruleName } from './material/schema.js'
 import { NewTemplates } from './TemplateImport.jsx'
@@ -69,6 +69,8 @@ export interface ItemsHomeProps {
 	editable: boolean
 	/** Whether the dimension is one of the game, which lists what it uses of the game */
 	fromGame: boolean
+	/** Set while the things of a dimension of the game are not found yet: 'finding', or why they could not be found */
+	pieces?: string
 	/** Everything with an id that the dimension has, as it is now */
 	here: Own
 	/** What the main one is now, to start something new from */
@@ -143,7 +145,7 @@ function RenameRow({ id, name, icon, noun, problem, onInput, onSubmit, onCancel 
 }
 /** The home tab of a view: what the dimension has of it, and ways to add more */
 export function ItemsHome(props: ItemsHomeProps) {
-	const { kind, title, intro, noun, caption, captionOf, icon, main, items, editable, fromGame, onOpen, onDelete, onRename, onMove, onDuplicate } = props
+	const { kind, title, intro, noun, caption, captionOf, icon, main, items, editable, fromGame, pieces, onOpen, onDelete, onRename, onMove, onDuplicate } = props
 	const [confirming, setConfirming] = useState<string>()
 	const [renaming, setRenaming] = useState<{ id: string, name: string }>()
 	const [query, setQuery] = useState('')
@@ -178,7 +180,9 @@ export function ItemsHome(props: ItemsHomeProps) {
 				<p>{intro}</p>
 				{fromGame && items.length > 0 && <p>
 					These are the {items.length === 1 ? `${noun} of the game that this dimension uses` : `${items.length} ${noun}s of the game that this dimension uses`},
-					found by following what its noise settings and its biomes refer to.
+					{kind === 'template' || kind === 'pool'
+						? ' found by following its structures: from the pool that each starts with, through the jigsaw blocks of every template.'
+						: ' found by following what its noise settings and its biomes refer to.'}
 				</p>}
 			</div>
 
@@ -246,10 +250,15 @@ export function ItemsHome(props: ItemsHomeProps) {
 									{editable && <IconButton icon={Ico.trash} label={`Delete ${id}`} tipSide="left" onClick={() => setConfirming(id)} />}
 								</div>}
 						</>} />
-				: <p class="gx-home-empty">{editable
-					? `This dimension has no ${noun}s of its own yet. It can use the ones of the game, or you can add one below.`
-					: fromGame ? `This dimension uses no ${noun}s of the game.`
-						: `This example has no ${noun}s of its own. It uses the ones of the game.`}</p>}
+				: pieces === 'finding' ? <p class="gx-home-empty" role="status">Reading the templates of the structures of this dimension to find its {noun}s…</p>
+					: pieces !== undefined ? <div class="gx-note" role="alert">
+						<strong>The {noun}s of this dimension could not be found</strong>
+						<span>{pieces}</span>
+					</div>
+						: <p class="gx-home-empty">{editable
+							? `This dimension has no ${noun}s of its own yet. It can use the ones of the game, or you can add one below.`
+							: fromGame ? `This dimension uses no ${noun}s of the game.`
+								: `This example has no ${noun}s of its own. It uses the ones of the game.`}</p>}
 			{items.length > 0 && shown.length === 0 && <p class="gx-muted" role="status">No {noun} of this dimension has “{query.trim()}” in its id.</p>}
 
 			{editable
@@ -374,11 +383,13 @@ function ImportItems({ kind, version, tab, dimensionId, noun, main, here, onImpo
 			const record = loadCustom(other.meta.key)
 			done(record ? { of: current, value: sourceOf(record, version.format) } : { of: current, error: `${other.meta.id} could not be read` })
 		} else if (other?.kind === 'example') {
+			// The template pools and templates of a dimension of the game are found after the rest of it
+			const pieces = kind === 'template' || kind === 'pool'
 			const ready = loadedPreset(version, other.preset)
-			if (ready) {
+			if (ready && !(pieces && lacksPieces(ready))) {
 				done({ of: current, value: sourceOf(ready, version.format) })
 			} else {
-				loadPreset(version, other.preset).then(
+				(pieces ? loadPresetPieces : loadPreset)(version, other.preset).then(
 					data => done({ of: current, value: sourceOf(data, version.format) }),
 					e => done({ of: current, error: e instanceof Error ? e.message : String(e) }))
 			}
@@ -404,7 +415,7 @@ function ImportItems({ kind, version, tab, dimensionId, noun, main, here, onImpo
 			<Select label={`The dimension to bring ${noun}s over from`} value={current} onChange={setChosen} options={options} />
 		</label>
 		{options.length === 1 && <p class="gx-muted">There is no other dimension for Minecraft {version.label} yet.</p>}
-		{current !== NONE && !loaded && <p class="gx-muted" role="status">Loading…</p>}
+		{current !== NONE && !loaded && <p class="gx-muted" role="status">{kind === 'template' || kind === 'pool' ? `Loading… For a dimension of the game, its ${noun}s are found by reading the templates of its structures, which takes a moment the first time.` : 'Loading…'}</p>}
 		{loaded?.error && <p class="gx-field-error" role="alert">{loaded.error}</p>}
 		{other && rows.length === 0 && <p class="gx-muted">{other.id} has no {noun}s of its own.</p>}
 		{other && rows.length >= FILTER_FROM && <Filter label={`Search the ${noun}s of ${other.id}`} value={query} shown={shown.length} total={rows.length} onChange={setQuery} />}

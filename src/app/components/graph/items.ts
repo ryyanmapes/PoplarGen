@@ -23,19 +23,21 @@ export interface Own {
 	placers: Record<string, unknown>
 	/** Which file each template is, and what is known about it. The files themselves are kept apart. */
 	templates: Record<string, TemplateMeta>
+	pools: Record<string, unknown>
+	structures: Record<string, unknown>
 }
 
-const GROUPS = ['noises', 'densities', 'rules', 'carvers', 'templates', 'features', 'placers'] as const
+const GROUPS = ['noises', 'densities', 'rules', 'carvers', 'templates', 'pools', 'structures', 'features', 'placers'] as const
 
 /** A dimension that brings nothing of its own */
-export const NO_OWN: Own = { noises: {}, densities: {}, rules: {}, carvers: {}, templates: {}, features: {}, placers: {} }
+export const NO_OWN: Own = { noises: {}, densities: {}, rules: {}, carvers: {}, templates: {}, pools: {}, structures: {}, features: {}, placers: {} }
 
 /** A dimension as it is stored: an example, or one of your own with the graphs that were changed */
 export type AnyDimension = DimensionData & Partial<Pick<CustomDimension, 'density' | 'material' | 'densityDocs' | 'ruleDocs'>>
 
 export const EMPTY_RULE = { type: 'minecraft:sequence', sequence: [] }
 
-const OWN_FIELD: Record<ItemKind, keyof Own> = { noise: 'noises', density: 'densities', material: 'rules', carver: 'carvers', template: 'templates', feature: 'features', placer: 'placers' }
+const OWN_FIELD: Record<ItemKind, keyof Own> = { noise: 'noises', density: 'densities', material: 'rules', carver: 'carvers', template: 'templates', pool: 'pools', structure: 'structures', feature: 'features', placer: 'placers' }
 
 export function ownField(kind: ItemKind) {
 	return OWN_FIELD[kind]
@@ -50,6 +52,8 @@ export function registryOf(kind: ItemKind, format: GraphFormat) {
 		case 'carver': return format === 'modern' ? 'worldgen/carver' : 'worldgen/configured_carver'
 		// The game calls a template a structure. Its files are in another folder than this before 1.21.
 		case 'template': return 'structure'
+		case 'pool': return 'worldgen/template_pool'
+		case 'structure': return 'worldgen/structure'
 		case 'feature': return format === 'modern' ? 'worldgen/feature' : 'worldgen/configured_feature'
 		case 'placer': return 'worldgen/placed_feature'
 	}
@@ -113,7 +117,7 @@ export function ownOf(data: AnyDimension, format: GraphFormat): Own {
 		const doc = data.ruleDocs?.[id]
 		rules[id] = doc ? ruleOf(doc) : json
 	}
-	return { noises: data.noises, densities, rules, carvers: data.carvers, templates: data.templates, features: data.features, placers: data.placers }
+	return { noises: data.noises, densities, rules, carvers: data.carvers, templates: data.templates, pools: data.pools, structures: data.structures, features: data.features, placers: data.placers }
 }
 
 /** Every text in a piece of JSON, which is where ids are */
@@ -216,6 +220,32 @@ export function blankItem(kind: ItemKind, format: GraphFormat): unknown {
 			? { type: 'minecraft:simple_block', to_place: { id: 'minecraft:poppy' } }
 			: { type: 'minecraft:simple_block', config: { to_place: { type: 'minecraft:simple_state_provider', state: { Name: 'minecraft:poppy' } } } }
 	}
+	if (kind === 'pool') {
+		// One piece of a village of the game, which is there to be replaced by a template of the dimension
+		return {
+			fallback: 'minecraft:empty',
+			elements: [{
+				weight: 1,
+				element: { element_type: 'minecraft:single_pool_element', location: 'minecraft:village/plains/town_centers/plains_fountain_01', processors: 'minecraft:empty', projection: 'rigid' },
+			}],
+		}
+	}
+	if (kind === 'structure') {
+		// The middle of a village of the game with what its jigsaws attach, standing on the ground
+		return {
+			type: 'minecraft:jigsaw',
+			biomes: [],
+			step: 'surface_structures',
+			spawn_overrides: {},
+			terrain_adaptation: 'beard_thin',
+			start_pool: 'minecraft:village/plains/town_centers',
+			size: 6,
+			start_height: { absolute: 0 },
+			project_start_to_heightmap: 'WORLD_SURFACE_WG',
+			max_distance_from_center: 80,
+			use_expansion_hack: false,
+		}
+	}
 	if (kind === 'placer') {
 		// A few times in every chunk, on top of the terrain
 		return {
@@ -280,7 +310,7 @@ export function freeItemId(wanted: string, taken: (id: string) => boolean) {
  * what it refers to is in the game, and stays there.
  */
 export function planImport(source: ItemSource, kind: ItemKind, item: string, here: Own, namespace: string): { id: string, add: Own } {
-	const add: Own = { noises: {}, densities: {}, rules: {}, carvers: {}, templates: {}, features: {}, placers: {} }
+	const add: Own = { noises: {}, densities: {}, rules: {}, carvers: {}, templates: {}, pools: {}, structures: {}, features: {}, placers: {} }
 	const field = OWN_FIELD[kind]
 	const root = item !== MAIN ? source.own[field][item] : kind === 'density' ? source.mainDensity : source.mainRule
 	const taken = (wanted: string) => wanted in here[field]

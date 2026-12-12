@@ -11,6 +11,9 @@ import type { DimensionData, GraphVersion } from './presets.js'
 import { biomeOf, isValidId, withDimensionId } from './presets.js'
 import { useSessionState } from './session.js'
 import { SortableList } from './SortableList.jsx'
+import { placementType, spreadOf } from './structures/placement.js'
+import type { StructureData, StructureEntry } from './structures/types.js'
+import { DEFAULT_SPREAD } from './structures/types.js'
 import { TreeEditor } from './TreeEditor.jsx'
 import { Field, IconButton, IdSelect, Lockable, NumberField, prettyId, Section, Select } from './ui.jsx'
 import type { ViewportApi } from './Viewport2D.jsx'
@@ -34,13 +37,18 @@ const BIOME_LISTS = ['carvers', 'features']
 
 /** What is selected in the lists of the dimension, which is what shows through the terrain in the preview */
 interface Selection {
-	kind: 'carver' | 'placer'
+	kind: 'carver' | 'structure' | 'placer'
 	id: string
 }
 
 function clamp(value: number, min: number, max: number) {
 	return Math.min(max, Math.max(min, value))
 }
+
+/** The game takes no more chunks than this between two structures */
+const MAX_SPACING = 4096
+/** The highest number that the game takes to tell the places of structures apart */
+const MAX_SALT = 2147483647
 
 function toSection(value: number) {
 	return Math.round(value / SECTION) * SECTION
@@ -61,28 +69,34 @@ interface Props {
 	placerIds: string[]
 	/** The ids of the carvers that exist: those of the dimension first, then those of the game */
 	carverIds: string[]
+	/** The ids of the structures that exist: those of the dimension first, then those of the game */
+	structureIds: string[]
 	/** What features can refer to, once the features of the game are downloaded */
 	features: FeatureData | undefined
+	/** What structures can refer to, once the structures of the game are downloaded */
+	structures: StructureData | undefined
 	featuresError: string | undefined
 	terrain: TerrainInput
 	memory: TerrainMemory
 	dark: boolean
 	/** Gives the world another seed, which makes other terrain */
 	onNewSeed: () => void
+	/** Moves what all previews show to another chunk of the world */
+	onGoTo: (chunk: [number, number]) => void
 }
-/** The basic facts of a dimension: what it is called, how high it is, and its biome with the carvers and placed features of that */
-export function DimensionEditor({ version, data, custom, placerIds, carverIds, features, featuresError, terrain: terrainInput, memory, dark, onNewSeed }: Props) {
+/** The basic facts of a dimension: what it is called, how high it is, its structures, and its biome with the carvers and placed features of that */
+export function DimensionEditor({ version, data, custom, placerIds, carverIds, structureIds, features, structures, featuresError, terrain: terrainInput, memory, dark, onNewSeed, onGoTo }: Props) {
 	const editable = custom !== undefined
 	const [seed, setSeed] = useSessionState('placer.seed', BigInt(1))
-	// The carver or placed feature of the lists that is selected, which is the one that shows through the ground
+	// The carver, structure or placed feature of the lists that is selected, which is the one that shows through the ground
 	const [selection, setSelection] = useState<Selection>()
 	const select = (kind: Selection['kind'], id: string) => setSelection(prev => prev?.kind === kind && prev.id === id ? undefined : { kind, id })
 	const [adding, setAdding] = useState('')
-	const [placed, setPlaced] = useState<{ of: unknown, tries: number[], blocks: number[], carved: number[], starts: number[], unsupported: string[] }>()
+	const [placed, setPlaced] = useState<{ of: unknown, tries: number[], blocks: number[], carved: number[], starts: number[], built: number[], unsupported: string[] }>()
 	const viewport = useRef<ViewportApi>()
-	const { decoration, carving } = data
+	const { decoration, carving, structuring } = data
 	const biome = biomeOf(data)
-	const { slice, error, decorator, revision } = useDecoratedTerrain(terrainInput, memory, decoration, features, seed, carving)
+	const { slice, error, decorator, revision, plan, structuresLoading, structureNotes, structureProblems, locate } = useDecoratedTerrain(terrainInput, memory, decoration, features, seed, carving, undefined, { entries: structuring, data: structures })
 	const known = useMemo(() => new Set(placerIds.map(fullId)), [placerIds])
 	const candidates = useMemo(() => placerIds.filter(id => !decoration.includes(fullId(id))), [placerIds, decoration])
 	const next = candidates.includes(adding) ? adding : candidates[0] ?? ''
@@ -98,6 +112,57 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, f
 	const setCarving = (list: string[]) => {
 		if (custom) updateCustom(custom.key, { carving: list })
 	}
+
+	const [addingStructure, setAddingStructure] = useState('')
+	// What was looked for and not found near what the preview shows
+	const [notFound, setNotFound] = useState<string>()
+	const knownStructures = useMemo(() => new Set(structureIds.map(fullId)), [structureIds])
+	const structureCandidates = useMemo(() => structureIds.filter(id => !structuring.some(entry => entry.structure === fullId(id))), [structureIds, structuring])
+	const nextStructure = structureCandidates.includes(addingStructure) ? addingStructure : structureCandidates[0] ?? ''
+	const setStructuring = (list: StructureEntry[]) => {
+		if (custom) updateCustom(custom.key, { structuring: list })
+	}
+	const setEntry = (index: number, change: Partial<StructureEntry>) => {
+		const entry = { ...structuring[index], ...change }
+		// The game refuses a set of which the structures are not further apart than they have to be
+		entry.spacing = clamp(Math.round(entry.spacing), 1, MAX_SPACING)
+		entry.separation = clamp(Math.round(entry.separation), 0, entry.spacing - 1)
+		entry.salt = clamp(Math.round(entry.salt), 0, MAX_SALT)
+		setStructuring(structuring.map((other, at) => at === index ? entry : other))
+	}
+	const addStructure = () => {
+		const structure = fullId(nextStructure)
+		// A structure of the game keeps the places that the game gives it. One of your own gets places of its own.
+		const game = structures && !structures.isOwn(structure) ? spreadOf(structures.gameSet(structure)?.placement) : undefined
+		setStructuring([...structuring, {
+			structure,
+			spacing: game?.spacing ?? DEFAULT_SPREAD.spacing,
+			separation: game?.separation ?? DEFAULT_SPREAD.separation,
+			salt: game?.salt ?? Math.floor(Math.random() * MAX_SALT),
+		}])
+	}
+	/** How the game decides where a structure of its own starts, which the dimension cannot change */
+	const gamePlacement = (id: string) => {
+		const set = structures?.gameSet(id)
+		if (!structures || !set) return ''
+		const spread = spreadOf(set.placement, other => structures.setPlacement(other))
+		if (!spread) return ` · placed by the game with ${placementType(set.placement) || 'a placement without a type'}`
+		const others = set.structures.length - 1
+		return ` · the game starts one in every ${spread.spacing} chunks, at least ${spread.separation} apart`
+			+ (spread.frequency < 1 ? `, and keeps ${Math.round(spread.frequency * 100)}% of them` : '')
+			+ (others > 0 ? `, and picks between it and ${others} other${others === 1 ? '' : 's'} of the same set` : '')
+	}
+	const showNearest = (index: number) => {
+		const id = structuring[index].structure
+		const found = locate(index)
+		setSelection({ kind: 'structure', id })
+		if (found) {
+			setNotFound(undefined)
+			onGoTo(found)
+		} else {
+			setNotFound(id)
+		}
+	}
 	const onDone = () => {
 		if (!decorator) return
 		// A try is a position that the placement gave. The feature can still fail there, for example for lack of room.
@@ -109,16 +174,20 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, f
 			blocks: [...decorator.blocksBy],
 			carved: [...decorator.carving?.blocksBy ?? []],
 			starts: [...decorator.carving?.startsBy ?? []],
-			unsupported: [...new Set([...decorator.unsupported, ...decorator.carving?.unsupported ?? []])].sort(),
+			built: [...decorator.structuring?.blocksBy ?? []],
+			unsupported: [...new Set([...decorator.unsupported, ...decorator.carving?.unsupported ?? [], ...decorator.structuring?.unsupported ?? []])].sort(),
 		}
 		// Keeping the same state when nothing changed means this never causes another render
 		setPlaced(prev => prev && prev.of === result.of && prev.tries.join() === result.tries.join() && prev.blocks.join() === result.blocks.join()
-			&& prev.carved.join() === result.carved.join() && prev.starts.join() === result.starts.join() && prev.unsupported.join() === result.unsupported.join() ? prev : result)
+			&& prev.carved.join() === result.carved.join() && prev.starts.join() === result.starts.join() && prev.built.join() === result.built.join() && prev.unsupported.join() === result.unsupported.join() ? prev : result)
 	}
 	const selectedIndex = selection?.kind === 'placer' ? decoration.indexOf(selection.id) : -1
 	const selectedCarver = selection?.kind === 'carver' ? carving.indexOf(selection.id) : -1
-	// The blocks remember what changed them: the carvers are the first parts, the placed features come after them
-	const highlight = selectedCarver >= 0 ? selectedCarver + 1 : selectedIndex >= 0 ? carving.length + selectedIndex + 1 : false
+	const selectedStructure = selection?.kind === 'structure' ? structuring.findIndex(entry => entry.structure === selection.id) : -1
+	// The blocks remember what changed them: the carvers are the first parts, the structures come after them and the placed features last
+	const highlight = selectedCarver >= 0 ? selectedCarver + 1
+		: selectedStructure >= 0 ? carving.length + selectedStructure + 1
+			: selectedIndex >= 0 ? carving.length + structuring.length + selectedIndex + 1 : false
 	/** The heights at which a placed feature was tried, which tells when it aims outside of the world or the terrain */
 	const triedAt = (index: number) => {
 		if (!decorator || !counted) return ''
@@ -150,6 +219,23 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, f
 		const starts = counted.starts[index]
 		const where = starts === 0 ? 'started in none of these chunks' : `started in ${starts} of these ${TERRAIN_CHUNKS * TERRAIN_CHUNKS} chunks`
 		return blocks === 0 ? ` · cut nothing here, ${where}` : ` · cut ${blocks.toLocaleString('en')} block${blocks === 1 ? '' : 's'}, ${where}`
+	}
+	/** How much of a structure is in the chunks of the preview */
+	const builtBy = (index: number) => {
+		if (structuresLoading) return ' · reading its templates…'
+		const count = plan?.counts[index]
+		if (count === undefined) return ''
+		if (count === 0) return ' · none in these chunks'
+		const blocks = counted?.built[index]
+		return ` · ${count} in these chunks${blocks === undefined ? '' : `, ${blocks.toLocaleString('en')} block${blocks === 1 ? '' : 's'}`}`
+	}
+	const structureText = (index: number) => {
+		const id = structuring[index].structure
+		if (!structures) return featuresError ? 'The structures of the game could not be loaded' : 'Loading the structures of the game…'
+		if (!knownStructures.has(id)) return 'Not found: it was deleted, or the game does not have it'
+		const problem = structureProblems?.[index]
+		if (problem) return problem
+		return structures.isOwn(id) ? `A structure of this dimension${builtBy(index)}` : `A structure of the game${builtBy(index)}${gamePlacement(id)}`
 	}
 	const counted = placed && placed.of === decorator ? placed : undefined
 	const previewProblem = error ? { title: 'Cannot show the terrain', text: error }
@@ -350,6 +436,65 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, f
 					</section>
 
 					<section class="gx-card">
+						<h3>Structures</h3>
+						{structuring.length === 0
+							? <p class="gx-home-empty">{editable
+								? 'The dimension has no structures yet. Make one on the Structures tab from pools of templates, or pick one of the game below, and add it here.'
+								: `This ${data.fromGame ? 'dimension' : 'example'} has no structures that are put together from templates.`}</p>
+							: <ul class="gx-sort gx-structures" aria-label="Structures of the dimension">
+								{structuring.map((entry, index) => {
+									const id = entry.structure
+									const own = structures?.isOwn(id) === true
+									const chosen = selection?.kind === 'structure' && selection.id === id
+									return <li key={id} class={`gx-sort-row gx-structure-row${chosen ? ' is-selected' : ''}`}>
+										<button type="button" class="gx-sort-select" aria-pressed={chosen} title="Select to see its blocks through the ground in the preview"
+											onClick={() => select('structure', id)}>
+											<span class="gx-sort-text">
+												<strong class="gx-mono">{id}</strong>
+												<span class="gx-muted" title={structureText(index)}>{structureText(index)}</span>
+											</span>
+										</button>
+										{own && <Lockable locked={!editable}>
+											<div class="gx-structure-fields">
+												<label title="The world is divided in squares of this many chunks, and one of this structure can start in each">
+													<span>Spacing</span>
+													<NumberField label={`Spacing of ${id} in chunks`} int value={entry.spacing} onChange={v => setEntry(index, { spacing: v })} />
+												</label>
+												<label title="How many chunks at least are between two of them. Less than the spacing.">
+													<span>Separation</span>
+													<NumberField label={`Separation of ${id} in chunks`} int value={entry.separation} onChange={v => setEntry(index, { separation: v })} />
+												</label>
+												<label title="A number that gives this structure other places than another structure with the same spacing">
+													<span>Salt</span>
+													<NumberField class="gx-structure-salt" label={`Salt of ${id}`} int value={entry.salt} onChange={v => setEntry(index, { salt: v })} />
+												</label>
+											</div>
+										</Lockable>}
+										<IconButton icon={Ico.search} label={`Show the nearest ${id} in the preview`} tipSide="left"
+											disabled={structuresLoading || structureProblems?.[index] !== undefined || !structures} onClick={() => showNearest(index)} />
+										{editable && <IconButton icon={Ico.trash} label={`Remove ${id} from the dimension`} tipSide="left" onClick={() => setStructuring(structuring.filter(other => other.structure !== id))} />}
+									</li>
+								})}
+							</ul>}
+						{notFound !== undefined && structuring.some(entry => entry.structure === notFound) && <p class="gx-field-error" role="status">
+							No {notFound} starts near {placeText(terrainInput.chunk)} with this seed. Its start pool may be empty, the terrain there may not suit it, or it is further away than was looked.
+						</p>}
+						{editable && <div class="gx-sort-add">
+							<IdSelect label="The structure to add" value={nextStructure} options={structureCandidates} onChange={setAddingStructure} />
+							<button type="button" class="gx-btn gx-btn-tonal" disabled={nextStructure === ''} onClick={addStructure}>
+								{Ico.plus}
+								<span>Add</span>
+							</button>
+						</div>}
+						<p class="gx-muted">
+							Structures such as villages are put together from templates: a start piece, and more pieces on its jigsaw blocks, picked from pools.
+							The game puts them in after the carvers and before the features, at the same places for the same seed.
+							A structure of your own starts once in every square of its spacing; the magnifying glass moves the preview to the nearest one.
+							{' '}Strongholds, temples and other structures that the code of the game builds cannot be shown here.
+						</p>
+					</section>
+
+					<section class="gx-card">
 						<h3>Placed features</h3>
 						{decoration.length === 0
 							? <p class="gx-home-empty">{editable
@@ -413,7 +558,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, f
 					<span class="gx-dot gx-dot-lg" style={{ background: 'var(--gx-cat-shape)' }} />
 					<div class="gx-side-title">
 						<h2>Preview</h2>
-						<p>{TERRAIN_CHUNKS} by {TERRAIN_CHUNKS} chunks of {data.id} around {placeText(terrainInput.chunk)}, with its carvers and placed features</p>
+						<p>{TERRAIN_CHUNKS} by {TERRAIN_CHUNKS} chunks of {data.id} around {placeText(terrainInput.chunk)}, with its carvers, structures and placed features</p>
 					</div>
 					<IconButton icon={Ico.dice} label="Place the features again, on the same terrain" tipSide="left" onClick={() => setSeed(randomSeed())} />
 					<IconButton icon={Ico.seed} label="New seed, at another place of the world" tipSide="left" onClick={() => {
@@ -423,15 +568,23 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, f
 					<IconButton icon={Ico.target} label="Reset the view" tipSide="left" onClick={() => viewport.current?.reset()} />
 				</div>
 				<div class="gx-diorama-frame">
-					<Diorama slice={features || (decoration.length === 0 && carving.length === 0) ? slice : undefined} revision={revision} version={version.id} label={`The terrain of ${data.id} with its carvers and placed features, in 3D`} dark={dark}
+					<Diorama slice={features || (decoration.length === 0 && carving.length === 0 && structuring.length === 0) ? slice : undefined} revision={revision} version={version.id} label={`The terrain of ${data.id} with its carvers, structures and placed features, in 3D`} dark={dark}
 						memo={cameraOf(memory, 'dimension')} highlight={highlight} loading="Loading world generation…" message={previewProblem} onDone={onDone} apiRef={viewport} />
 				</div>
 				<Section title="Selection">
 					<p class="gx-muted" aria-live="polite">{selectedCarver >= 0
 						? `What ${selection?.id} cut away is outlined, also where the terrain hides it${counted ? `: it${carvedBy(selectedCarver).replace(' · ', ' ')}` : ''}.`
-						: selectedIndex >= 0
-							? `The blocks of ${selection?.id} show through the terrain${counted ? `: it${outcomeOf(selectedIndex).replace(' · ', ' ')}` : ''}.${triedAt(selectedIndex)}`
-							: decoration.length > 0 || carving.length > 0 ? 'Select a carver or a placed feature in its list to see through the terrain what it did.' : 'The dimension has no carvers and places no features yet.'}</p>
+						: selectedStructure >= 0
+							? structureProblems?.[selectedStructure] !== undefined ? `${selection?.id} cannot be shown: ${structureProblems[selectedStructure]?.toLowerCase()}.`
+								: `The blocks of ${selection?.id} show through the terrain${builtBy(selectedStructure).replace(' · ', ': ')}.`
+							: selectedIndex >= 0
+								? `The blocks of ${selection?.id} show through the terrain${counted ? `: it${outcomeOf(selectedIndex).replace(' · ', ' ')}` : ''}.${triedAt(selectedIndex)}`
+								: decoration.length > 0 || carving.length > 0 || structuring.length > 0 ? 'Select a carver, a structure or a placed feature in its list to see through the terrain what it did.' : 'The dimension has no carvers and structures and places no features yet.'}</p>
+					{structuresLoading && structures && <p class="gx-muted" role="status">Reading the templates of the structures…</p>}
+					{structureNotes && structureNotes.length > 0 && <div class="gx-note" role="note">
+						<strong>The structures name what does not exist</strong>
+						<span>{structureNotes.join('; ')}.</span>
+					</div>}
 					{counted && counted.unsupported.length > 0 && <div class="gx-note" role="note">
 						<strong>Not everything can be shown here</strong>
 						<span>The game generates this, but the editor cannot yet: {counted.unsupported.map(reason => prettyId(reason)).join(', ')}.</span>

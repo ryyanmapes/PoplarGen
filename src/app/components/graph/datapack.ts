@@ -4,6 +4,7 @@ import type { AnyDimension, Own } from './items.js'
 import { inlineRules, mainDensityOf, mainRuleOf, NO_OWN, ownOf, registryOf } from './items.js'
 import type { DimensionData, GraphVersion } from './presets.js'
 import { biomeOf, withOwnBiome } from './presets.js'
+import { loadVanillaStructures } from './structures/data.js'
 import { templateBytes, templatePath } from './templates.js'
 
 /** One file of a data pack */
@@ -15,6 +16,8 @@ export interface PackFile {
 	json?: unknown
 	/** The contents of a file that is not JSON, such as the structure file of a template */
 	bytes?: Uint8Array
+	/** A list in the JSON to which a pack of several dimensions adds what each of them has for it, such as the biomes of a tag */
+	shared?: string
 }
 
 /** A dimension with what its graphs stand for */
@@ -26,11 +29,24 @@ export interface PackSource {
 	own: Own
 	/** The structure files of the templates of the dimension */
 	templates: { id: string, bytes: Uint8Array }[]
+	/** What makes the structures of the game that the dimension has generate in its biome */
+	gameStructures: GameStructureFile[]
 }
+
+/**
+ * How a structure of the game gets to generate in the biome of a dimension. A structure says in which biomes
+ * it generates, mostly with a biome tag, to which a data pack can add. One that lists its biomes gets a file
+ * of its own, which is the one of the game with one more biome.
+ */
+export type GameStructureFile = { tag: string, structures: string[], others: string[] } | { structure: string, json: Record<string, unknown> }
 
 function filePath(folder: string, id: string) {
 	const [namespace, path] = id.includes(':') ? id.split(':') : ['minecraft', id]
 	return `data/${namespace}/${folder}/${path}.json`
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /** The step of generating a chunk in which the placed features of a dimension are placed: the one for plants, which is among the last */
@@ -95,6 +111,48 @@ export function dimensionFiles(version: GraphVersion, source: PackSource): PackF
 	for (const { id, bytes } of source.templates) {
 		files.push({ path: templatePath(version.format, id), what: 'Template, as a structure file of the game', bytes })
 	}
+	const biomeId = biomeOf(data).id
+	for (const [id, json] of Object.entries(own.pools)) {
+		// Before 26.3 a pool says its own id once more
+		const pool = version.format === 'legacy' && isObject(json) ? { name: id, ...Object.fromEntries(Object.entries(json).filter(([key]) => key !== 'name')) } : json
+		files.push({ path: filePath('worldgen/template_pool', id), what: 'Template pool, from which the pieces of a structure are picked', json: pool })
+	}
+	for (const [id, json] of Object.entries(own.structures)) {
+		// A structure only generates in the biomes that it names, and the dimension is one biome
+		files.push({ path: filePath('worldgen/structure', id), what: 'Structure', json: isObject(json) ? { ...json, biomes: [biomeId] } : json })
+	}
+	if (!data.fromGame) {
+		for (const entry of data.structuring) {
+			if (!(entry.structure in own.structures)) continue
+			// The game starts structures through structure sets. Each structure of the dimension is a set of its own.
+			files.push({
+				path: filePath('worldgen/structure_set', entry.structure),
+				what: 'Structure set, which says where the structure starts',
+				json: {
+					structures: [{ structure: entry.structure, weight: 1 }],
+					placement: { type: 'minecraft:random_spread', spacing: entry.spacing, separation: entry.separation, salt: entry.salt },
+				},
+			})
+		}
+	}
+	for (const file of source.gameStructures) {
+		if ('tag' in file) {
+			files.push({
+				path: filePath('tags/worldgen/biome', file.tag),
+				what: `Adds the biome of the dimension to a biome tag of the game, so ${file.structures.join(' and ')} of the game ${file.structures.length === 1 ? 'generates' : 'generate'} in it`
+					+ (file.others.length > 0 ? `. ${file.others.join(' and ')} of the game ${file.others.length === 1 ? 'goes' : 'go'} by the same tag, and so ${file.others.length === 1 ? 'generates' : 'generate'} there too` : ''),
+				json: { replace: false, values: [biomeId] },
+				shared: 'values',
+			})
+		} else {
+			files.push({
+				path: filePath('worldgen/structure', file.structure),
+				what: 'Structure of the game, with the biome of the dimension added to its biomes',
+				json: { ...file.json, biomes: [...new Set([...[file.json.biomes].flat().filter(biome => typeof biome === 'string'), biomeId])] },
+				shared: 'biomes',
+			})
+		}
+	}
 	if (biome) {
 		files.push({ path: filePath('worldgen/biome', biome.id), what: 'The biome of the dimension, with its carvers and placed features', json: biome.json })
 	}
@@ -112,14 +170,33 @@ export async function loadPackSource(version: GraphVersion, dimension: AnyDimens
 		if (!bytes) throw new Error(`This browser no longer has the file of the template ${id}. Delete the template on the Templates tab and import its file again.`)
 		templates.push({ id, bytes })
 	}
-	return {
-		data,
-		templates,
-		finalDensity: mainDensityOf(data, version.format),
-		rule: mainRuleOf(data),
-		// A dimension of the game uses what the game has, which needs no files
-		own: data.fromGame ? NO_OWN : ownOf(data, version.format),
+	// A dimension of the game uses what the game has, which needs no files
+	const own = data.fromGame ? NO_OWN : ownOf(data, version.format)
+	const gameStructures: GameStructureFile[] = []
+	const ofGame = data.fromGame ? [] : [...new Set(data.structuring.map(entry => entry.structure).filter(id => !(id in own.structures)))]
+	if (ofGame.length > 0) {
+		const game = await loadVanillaStructures(version)
+		for (const structure of ofGame) {
+			const json = game.structures.get(structure)
+			// A structure that neither the dimension nor the game has is left out, which the Dimension tab tells
+			if (!isObject(json)) continue
+			const { biomes } = json
+			if (typeof biomes === 'string' && biomes.startsWith('#')) {
+				const tag = biomes.slice(1).includes(':') ? biomes.slice(1) : `minecraft:${biomes.slice(1)}`
+				const known = gameStructures.find(file => 'tag' in file && file.tag === tag) as { tag: string, structures: string[], others: string[] } | undefined
+				if (known) {
+					known.structures.push(structure)
+				} else {
+					// A tag can be the one of more structures of the game, which the dimension then gets as well
+					const others = [...game.structures].filter(([id, other]) => !ofGame.includes(id) && isObject(other) && other.biomes === biomes).map(([id]) => id)
+					gameStructures.push({ tag, structures: [structure], others })
+				}
+			} else {
+				gameStructures.push({ structure, json })
+			}
+		}
 	}
+	return { data, templates, gameStructures, finalDensity: mainDensityOf(data, version.format), rule: mainRuleOf(data), own }
 }
 
 /** Since format 82 a pack tells the range of formats that it supports, before that a single number */
@@ -136,7 +213,14 @@ export function packFiles(version: GraphVersion, description: string, sources: P
 	}]])
 	for (const source of sources) {
 		for (const file of dimensionFiles(version, source)) {
-			if (!files.has(file.path)) files.set(file.path, file)
+			const known = files.get(file.path)
+			if (!known) {
+				files.set(file.path, file)
+			} else if (file.shared !== undefined && known.shared === file.shared && isObject(known.json) && isObject(file.json)) {
+				// Two dimensions that add to the same list both get what they added
+				const list = (json: Record<string, unknown>) => Array.isArray(json[file.shared!]) ? json[file.shared!] as unknown[] : []
+				files.set(file.path, { ...known, json: { ...known.json, [file.shared]: [...new Set([...list(known.json), ...list(file.json)])] } })
+			}
 		}
 	}
 	return [...files.values()]

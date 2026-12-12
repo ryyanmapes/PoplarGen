@@ -1,6 +1,7 @@
 import type { VersionId } from '../../services/index.js'
 import { fetchPreset } from '../../services/index.js'
-import { loadGameUse } from './gameUse.js'
+import { loadGamePieces, loadGameUse } from './gameUse.js'
+import type { StructureEntry } from './structures/types.js'
 import type { TemplateMeta } from './templates.js'
 import type { GDoc, GraphFormat } from './types.js'
 
@@ -34,6 +35,12 @@ export interface DimensionData {
 	carving: string[]
 	/** Templates of the data pack: builds that were saved as structure files. Their files are kept apart, this is what is known about each. */
 	templates: Record<string, TemplateMeta>
+	/** Template pools of the data pack: lists of pieces, of which a structure picks one for each of its jigsaw blocks */
+	pools: Record<string, unknown>
+	/** Structures of the data pack, such as a village: what is put together from the pieces of template pools */
+	structures: Record<string, unknown>
+	/** The structures that the dimension generates, with where each of them starts */
+	structuring: StructureEntry[]
 	/**
 	 * Set for a dimension of the game itself. What it lists as its noises, density functions, rules, carvers,
 	 * features and placers are then the ones of the game that it uses, which need no files in a data pack.
@@ -338,6 +345,9 @@ function compact(name: string, label: string, biome: string): GraphPreset {
 				carvers,
 				carving,
 				templates: {},
+				pools: {},
+				structures: {},
+				structuring: [],
 				biomeFiles: { [biome]: withoutPlacers(file.default) },
 				biomes: [biome],
 			}
@@ -454,6 +464,9 @@ export function blankDimension(format: GraphFormat, id: string): DimensionData {
 		carvers: {},
 		carving: [],
 		templates: {},
+		pools: {},
+		structures: {},
+		structuring: [],
 		biomeFiles: { [id]: blankBiome(format) },
 		biomes: [id],
 	}, format, id)
@@ -488,16 +501,16 @@ export function withDimensionId<T extends DimensionData>(data: T, format: GraphF
  * the same id would replace it for every dimension.
  */
 export function fromTemplate(template: DimensionData & Graphs, format: GraphFormat, id: string): DimensionData & Graphs {
-	const { dimension, dimensionType, settings, rule, decoration, carving, biomeFiles, biomes } = template
+	const { dimension, dimensionType, settings, rule, decoration, carving, structuring, biomeFiles, biomes } = template
 	// A copy of your own dimension keeps its graphs as they are laid out
 	const graphs: Graphs = {}
 	for (const key of ['density', 'material', 'densityDocs', 'ruleDocs'] as const) {
 		if (template[key] !== undefined) Object.assign(graphs, { [key]: template[key] })
 	}
-	const { densityFunctions, noises, rules, features, placers, carvers, templates } = template.fromGame
-		? { densityFunctions: {}, noises: {}, rules: {}, features: {}, placers: {}, carvers: {}, templates: {} }
+	const { densityFunctions, noises, rules, features, placers, carvers, templates, pools, structures } = template.fromGame
+		? { densityFunctions: {}, noises: {}, rules: {}, features: {}, placers: {}, carvers: {}, templates: {}, pools: {}, structures: {} }
 		: template
-	return withDimensionId(structuredClone({ id, dimension, dimensionType, settings, rule, densityFunctions, noises, rules, features, placers, decoration, carvers, carving, templates, biomeFiles, biomes, ...graphs }), format, id)
+	return withDimensionId(structuredClone({ id, dimension, dimensionType, settings, rule, densityFunctions, noises, rules, features, placers, decoration, carvers, carving, templates, pools, structures, structuring, biomeFiles, biomes, ...graphs }), format, id)
 }
 
 /** The dimensions of the game, which every version has */
@@ -551,4 +564,34 @@ export function loadPreset(version: GraphVersion, preset: GraphPreset): Promise<
 /** An example that was loaded before, so opening it again does not have to wait */
 export function loadedPreset(version: GraphVersion, preset: GraphPreset) {
 	return loaded.get(`${version.id}/${preset.id}`)
+}
+
+/** Whether a dimension of the game has structures whose template pools and templates are still to be found */
+export function lacksPieces(data: DimensionData) {
+	return data.fromGame === true && Object.keys(data.pools).length === 0 && Object.values(data.structures).some(json => /^(minecraft:)?jigsaw$/.test((json as { type?: string } | null)?.type ?? ''))
+}
+
+const pieces = new Map<string, Promise<DimensionData>>()
+
+/**
+ * An example together with the template pools and templates that its structures are put together from.
+ * Those are found by reading the files of the templates, which takes longer than the rest of the example,
+ * so an example opens without them and gets them once they are found. Other examples are as they were loaded.
+ */
+export function loadPresetPieces(version: GraphVersion, preset: GraphPreset): Promise<DimensionData> {
+	const key = `${version.id}/${preset.id}`
+	let promise = pieces.get(key)
+	if (!promise) {
+		promise = loadPreset(version, preset).then(async data => {
+			if (!lacksPieces(data)) return data
+			const whole = { ...data, ...await loadGamePieces(version, data.structures) }
+			// From here on this is the example
+			loaded.set(key, whole)
+			loading.set(key, Promise.resolve(whole))
+			return whole
+		})
+		promise.catch(() => pieces.delete(key))
+		pieces.set(key, promise)
+	}
+	return promise
 }

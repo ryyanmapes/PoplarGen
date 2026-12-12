@@ -4,6 +4,8 @@ import type { DimensionData, GraphPreset, GraphVersion } from './presets.js'
 import { asOneBiome, blankDimension, findVersion, GRAPH_VERSIONS } from './presets.js'
 import { dropSession } from './session.js'
 import { newId } from './store.js'
+import type { StructureEntry } from './structures/types.js'
+import { DEFAULT_SPREAD } from './structures/types.js'
 import type { GDoc } from './types.js'
 
 /** The list of dimensions that people made themselves, without their contents */
@@ -136,6 +138,18 @@ function fixNoises(noises: unknown): Record<string, unknown> {
 	}))
 }
 
+/** The structures that a stored dimension generates, as far as they can be read */
+function structuringOf(stored: unknown): StructureEntry[] {
+	if (!Array.isArray(stored)) return []
+	const whole = (value: unknown, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback
+	return stored.filter(entry => typeof entry?.structure === 'string').map(entry => ({
+		structure: entry.structure,
+		spacing: whole(entry.spacing, DEFAULT_SPREAD.spacing),
+		separation: whole(entry.separation, DEFAULT_SPREAD.separation),
+		salt: whole(entry.salt, 0),
+	}))
+}
+
 export function loadCustom(key: string): CustomDimension | undefined {
 	if (!listCustom().some(m => m.key === key)) return undefined
 	if (!records.has(key)) {
@@ -152,6 +166,10 @@ export function loadCustom(key: string): CustomDimension | undefined {
 			decoration: Array.isArray(stored.decoration) ? stored.decoration.filter((id: unknown) => typeof id === 'string') : [],
 			carvers: stored.carvers ?? {},
 			carving: Array.isArray(stored.carving) ? stored.carving.filter((id: unknown) => typeof id === 'string') : [],
+			// Dimensions from before there were structures have none
+			structures: stored.structures ?? {},
+			pools: stored.pools ?? {},
+			structuring: structuringOf(stored.structuring),
 			templates: Object.fromEntries(Object.entries(stored.templates ?? {}).filter(([, meta]) => typeof (meta as any)?.hash === 'string' && Array.isArray((meta as any).size))),
 			// Only the examples are dimensions of the game
 			fromGame: undefined,
@@ -313,10 +331,10 @@ export function writeTabs(tabs: string[]) {
 }
 
 /** The views of a dimension, which are the tabs below the dimension tabs */
-export type Sub = 'noise' | 'density' | 'material' | 'carver' | 'template' | 'feature' | 'placer' | 'dimension' | 'view' | 'export'
+export type Sub = 'noise' | 'density' | 'material' | 'carver' | 'template' | 'pool' | 'structure' | 'feature' | 'placer' | 'dimension' | 'view' | 'export'
 
 /** The part of the address that opens each view */
-export const SLUGS: Record<Sub, string> = { noise: 'noise', density: 'densities', material: 'material-rules', carver: 'carvers', template: 'templates', feature: 'features', placer: 'placers', dimension: 'dimension', view: 'view', export: 'export' }
+export const SLUGS: Record<Sub, string> = { noise: 'noise', density: 'densities', material: 'material-rules', carver: 'carvers', template: 'templates', pool: 'pools', structure: 'structures', feature: 'features', placer: 'placers', dimension: 'dimension', view: 'view', export: 'export' }
 
 /** What the views were called before a dimension could have more than one density function and rule */
 const OLD_SLUGS: Record<string, Sub> = { 'final-density': 'density', 'material-rule': 'material' }
@@ -327,7 +345,7 @@ export function subOfSlug(slug: string | undefined): Sub | undefined {
 }
 
 /** The views in which a dimension has several things that each open in a tab of their own */
-export type ItemKind = 'noise' | 'density' | 'material' | 'carver' | 'template' | 'feature' | 'placer'
+export type ItemKind = 'noise' | 'density' | 'material' | 'carver' | 'template' | 'pool' | 'structure' | 'feature' | 'placer'
 
 /** Stands for the final density or the rule of the noise settings, which every dimension has and which have no id of their own */
 export const MAIN = ''
@@ -357,6 +375,8 @@ export function readItemTabs(tabId: string): ItemTabState {
 		material: itemTabs(stored?.material, { open: [MAIN], active: MAIN }),
 		carver: itemTabs(stored?.carver, { open: [], active: null }),
 		template: itemTabs(stored?.template, { open: [], active: null }),
+		pool: itemTabs(stored?.pool, { open: [], active: null }),
+		structure: itemTabs(stored?.structure, { open: [], active: null }),
 		feature: itemTabs(stored?.feature, { open: [], active: null }),
 		placer: itemTabs(stored?.placer, { open: [], active: null }),
 	}

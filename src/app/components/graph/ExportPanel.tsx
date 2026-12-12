@@ -28,6 +28,8 @@ const TAB_OF: Record<string, Sub> = {
 	'worldgen/feature': 'feature',
 	'worldgen/configured_feature': 'feature',
 	'worldgen/placed_feature': 'placer',
+	'worldgen/template_pool': 'pool',
+	'worldgen/structure': 'structure',
 }
 
 /** Where what a finding is about is edited */
@@ -142,7 +144,7 @@ export function ExportPanel({ version, data, editable, registries, onOpen }: Pro
 				<div>
 					<h2>Download as a data pack</h2>
 					<p>
-						{data.id} for Minecraft {version.label}, with its biome, noises, densities, {rule}s, carvers, templates, features and placers as {editable ? 'they are in the editor now' : 'they are in this example'}.
+						{data.id} for Minecraft {version.label}, with its biome, noises, densities, {rule}s, carvers, templates, pools, structures, features and placers as {editable ? 'they are in the editor now' : 'they are in this example'}.
 					</p>
 				</div>
 				<button type="button" class="gx-btn gx-btn-filled" disabled={busy || !source} onClick={download}>

@@ -16,7 +16,7 @@ import type { ViewMemo } from '../components/graph/GraphCanvas.jsx'
 import { HomePage } from '../components/graph/HomePage.jsx'
 import { Ico } from '../components/graph/icons.jsx'
 import type { Own } from '../components/graph/items.js'
-import { circularFor, freeItemId, NO_OWN, ownOf, registryOf, typeRegistryOf } from '../components/graph/items.js'
+import { circularFor, freeItemId, fullId, NO_OWN, ownOf, registryOf, typeRegistryOf } from '../components/graph/items.js'
 import { ItemsHome } from '../components/graph/ItemsHome.jsx'
 import { ItemTabs } from '../components/graph/ItemTabs.jsx'
 import { materialFromJson, materialToJson, upgradeMaterial } from '../components/graph/material/convert.js'
@@ -24,13 +24,16 @@ import { MaterialEditor } from '../components/graph/material/MaterialEditor.jsx'
 import { blockName, ruleName } from '../components/graph/material/schema.js'
 import { NoiseEditor } from '../components/graph/NoiseEditor.jsx'
 import { PlacerEditor } from '../components/graph/PlacerEditor.jsx'
+import { PoolEditor } from '../components/graph/PoolEditor.jsx'
 import { insertAfter, moveKey, renameItem } from '../components/graph/rename.js'
 import type { DimensionData } from '../components/graph/presets.js'
-import { adoptBiome, biomeOf, fetchGameBiome, findVersion, GRAPH_VERSIONS, loadedPreset, loadPreset, needsBiome } from '../components/graph/presets.js'
+import { adoptBiome, biomeOf, fetchGameBiome, findVersion, GRAPH_VERSIONS, lacksPieces, loadedPreset, loadPreset, loadPresetPieces, needsBiome } from '../components/graph/presets.js'
 import { dropSession, sessionObject, useSessionState } from '../components/graph/session.js'
 import { GraphStore, useStore, useStructure } from '../components/graph/store.js'
+import { StructureEditor } from '../components/graph/StructureEditor.jsx'
+import { loadVanillaStructures, structureDataOf } from '../components/graph/structures/data.js'
 import { TabStrip } from '../components/graph/TabStrip.jsx'
-import { describeTemplate, sweepTemplates, templateSource, useTemplateLoads } from '../components/graph/templates.js'
+import { describeTemplate, keepTemplateFile, sweepTemplates, templateSource, useTemplateLoads } from '../components/graph/templates.js'
 import { TemplateViewer } from '../components/graph/TemplateViewer.jsx'
 import type { GDoc, GraphFormat, HeightRange, PreviewBounds, ViewOptions } from '../components/graph/types.js'
 import { IconButton, Select, useStoredFlag } from '../components/graph/ui.jsx'
@@ -235,7 +238,11 @@ interface TabProps<T extends TabRef> {
 /** A dimension that comes with the editor. It is loaded when it is first opened. */
 function ExampleTab({ tab, sub, env, envError, vanillaIds, dark }: TabProps<TabRef & { kind: 'example' }>) {
 	const { version, preset } = tab
-	const { value: data, error } = useLoaded(tab.id, () => loadPreset(version, preset), loadedPreset(version, preset))
+	const { value: opened, error } = useLoaded(tab.id, () => loadPreset(version, preset), loadedPreset(version, preset))
+	// The template pools and templates of the structures of the game take the longest to find, and come after the rest
+	const { value: whole, error: piecesError } = useLoaded(`${tab.id} pieces`, () => loadPresetPieces(version, preset))
+	const data = whole ?? opened
+	const pieces = whole !== undefined || opened === undefined || !lacksPieces(opened) ? undefined : piecesError ? piecesError.message : 'finding'
 	const failed = error ?? envError
 	return <>
 		<SubTabs tab={tab} sub={sub}>
@@ -250,7 +257,7 @@ function ExampleTab({ tab, sub, env, envError, vanillaIds, dark }: TabProps<TabR
 					<p>Loading the {preset.label} example…</p>
 				</div>
 				: <ViewBoundary view={sub}>
-					<Workspace tab={tab} sub={sub} label={preset.label} data={data} env={env} vanillaIds={vanillaIds} dark={dark} />
+					<Workspace tab={tab} sub={sub} label={preset.label} data={data} pieces={pieces} env={env} vanillaIds={vanillaIds} dark={dark} />
 				</ViewBoundary>}
 	</>
 }
@@ -312,6 +319,8 @@ const SUB_TABS: { sub: Sub, label: (rule: string) => string, icon: keyof typeof 
 	{ sub: 'material', label: rule => `${titleOf(rule)}s`, icon: 'flow' },
 	{ sub: 'carver', label: () => 'Carvers', icon: 'cave' },
 	{ sub: 'template', label: () => 'Templates', icon: 'template' },
+	{ sub: 'pool', label: () => 'Pools', icon: 'pool' },
+	{ sub: 'structure', label: () => 'Structures', icon: 'structure' },
 	{ sub: 'feature', label: () => 'Features', icon: 'tree' },
 	{ sub: 'placer', label: () => 'Placers', icon: 'scatter' },
 	{ sub: 'dimension', label: () => 'Dimension', icon: 'globe' },
@@ -352,7 +361,7 @@ interface TabSession {
 }
 
 /** Where the record of a dimension keeps each kind of thing */
-const FIELD = { noise: 'noises', density: 'densityFunctions', material: 'rules', carver: 'carvers', template: 'templates', feature: 'features', placer: 'placers' } as const
+const FIELD = { noise: 'noises', density: 'densityFunctions', material: 'rules', carver: 'carvers', template: 'templates', pool: 'pools', structure: 'structures', feature: 'features', placer: 'placers' } as const
 
 /** How each kind of thing is called and explained */
 function describeKind(kind: ItemKind, format: GraphFormat, versionLabel: string) {
@@ -383,7 +392,17 @@ function describeKind(kind: ItemKind, format: GraphFormat, versionLabel: string)
 		case 'template': return {
 			noun: 'template', title: 'Templates', icon: 'template' as const, base: 'template', open: 'Open templates',
 			caption: 'A build that was saved as a structure file',
-			intro: `A template is something that was built in the game and saved with a structure block: its blocks, together with what is inside of them, such as the items of a chest or the command of a command block. Templates are made in the game and only looked at here.${format === 'modern' ? ' A feature of the type Template places one.' : ` Minecraft ${versionLabel} has no feature that places a template, so here they are only put in the data pack.`}`,
+			intro: `A template is something that was built in the game and saved with a structure block: its blocks, together with what is inside of them, such as the items of a chest or the command of a command block. Templates are made in the game and only looked at here. A template pool lists them as the pieces of a structure.${format === 'modern' ? ' A feature of the type Template places one by itself.' : ''}`,
+		}
+		case 'pool': return {
+			noun: 'template pool', title: 'Pools', icon: 'pool' as const, base: 'pool', open: 'Open template pools',
+			caption: 'A list of pieces for jigsaw blocks to pick from',
+			intro: 'A template pool is a list of templates with a weight each. The jigsaw blocks inside of a template name a pool, and the game attaches a piece of that pool there. A structure names the pool that its first piece comes from.',
+		}
+		case 'structure': return {
+			noun: 'structure', title: 'Structures', icon: 'structure' as const, base: 'structure', open: 'Open structures',
+			caption: 'Something large that the game builds here and there',
+			intro: 'A structure is something large that the game builds here and there in the world, such as a village. The ones that are made here are of the type jigsaw: they start with a piece from a template pool and grow from the jigsaw blocks of every piece. A structure does nothing by itself. A dimension generates the structures that are in the list on its Dimension tab, which also says how far apart they are.',
 		}
 		case 'feature': return {
 			noun: 'feature', title: 'Features', icon: 'tree' as const, base: 'feature', open: 'Open features',
@@ -399,6 +418,17 @@ function describeKind(kind: ItemKind, format: GraphFormat, versionLabel: string)
 }
 
 const EMPTY_RULE = { type: 'minecraft:sequence', sequence: [] }
+/** What the world view shows of structures when what the game has of them could not be loaded */
+const NO_STRUCTURING: DimensionData['structuring'] = []
+
+/** The structures and pools of a dimension that name a pool: as the pool to start from, or as the pool that takes over */
+function poolUsers(data: DimensionData, pool: string): string[] {
+	const names = (json: unknown, key: string) => typeof (json as Record<string, unknown> | null)?.[key] === 'string' && fullId((json as Record<string, string>)[key]) === pool
+	return [
+		...Object.entries(data.structures).filter(([, json]) => names(json, 'start_pool')).map(([id]) => `the structure ${id}`),
+		...Object.entries(data.pools).filter(([id, json]) => id !== pool && names(json, 'fallback')).map(([id]) => `the pool ${id}`),
+	]
+}
 
 /** A list of things by id, without one of them */
 function without<T>(items: Record<string, T> | undefined, id: string): Record<string, T> {
@@ -406,7 +436,7 @@ function without<T>(items: Record<string, T> | undefined, id: string): Record<st
 }
 
 function isItemKind(sub: Sub): sub is ItemKind {
-	return sub === 'noise' || sub === 'density' || sub === 'material' || sub === 'carver' || sub === 'template' || sub === 'feature' || sub === 'placer'
+	return sub === 'noise' || sub === 'density' || sub === 'material' || sub === 'carver' || sub === 'template' || sub === 'pool' || sub === 'structure' || sub === 'feature' || sub === 'placer'
 }
 
 /** Remembers a graph a moment after it was changed, and right away when it is left */
@@ -446,11 +476,13 @@ interface WorkspaceProps {
 	data: DimensionData
 	/** The dimension when it is one of your own, which is the only kind that can be changed */
 	custom?: CustomDimension
+	/** Set while the template pools and templates of an example are not listed yet: 'finding', or why they could not be found */
+	pieces?: string
 	env: WorldgenEnv | undefined
 	vanillaIds: Map<string, string[]> | undefined
 	dark: boolean
 }
-function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: WorkspaceProps) {
+function Workspace({ tab, sub, label, data, custom, pieces, env, vanillaIds, dark }: WorkspaceProps) {
 	const { version } = tab
 	const { format } = version
 	// How things are shown stays the same when another dimension is opened, so dimensions can be compared
@@ -546,7 +578,7 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 
 	// References to the noises, density functions and rules of the dimension only work once they are registered.
 	// What an editor shows does not depend on the thing that it edits, so changing that does not compute everything again.
-	const own = useMemo(() => ownOf(data, format), [data.noises, data.densityFunctions, data.rules, data.carvers, data.templates, data.features, data.placers, custom?.densityDocs, custom?.ruleDocs, format])
+	const own = useMemo(() => ownOf(data, format), [data.noises, data.densityFunctions, data.rules, data.carvers, data.templates, data.pools, data.structures, data.features, data.placers, custom?.densityDocs, custom?.ruleDocs, format])
 	// What a dimension of the game lists is what the game has, which is registered already
 	const versions = useMemo(() => env ? registerOwn(env, data.fromGame ? NO_OWN : own) : undefined, [env, own, data.fromGame])
 	const editedKey = graph === 'density' && activeItem ? `density:${activeItem}` : graph === 'material' && activeItem ? `rule:${activeItem}` : undefined
@@ -663,7 +695,8 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 	}, [waitsForBiome, customKey, gameBiome])
 
 	// Carvers and features are generated by the editor itself. What they refer to of the game is only downloaded for the views that show them.
-	const showsFeatures = sub === 'carver' || sub === 'feature' || sub === 'placer' || sub === 'dimension' || (sub === 'view' && (data.decoration.length > 0 || data.carving.length > 0))
+	const showsStructures = sub === 'pool' || sub === 'structure' || sub === 'dimension' || (sub === 'view' && data.structuring.length > 0)
+	const showsFeatures = showsStructures || sub === 'carver' || sub === 'feature' || sub === 'placer' || (sub === 'view' && (data.decoration.length > 0 || data.carving.length > 0))
 	const { value: game, error: gameError } = useLoaded(showsFeatures ? `features:${version.id}` : '', async () => showsFeatures ? loadVanillaFeatures(version) : undefined)
 	// Whether water freezes and snow falls follows the temperature of the biome of the dimension
 	const biomeTemperature = biomeOf(data).file?.temperature
@@ -671,7 +704,19 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 	// The files of templates are read when a preview first asks for them, after which the previews are made again
 	const templateLoads = useTemplateLoads()
 	const templateIds = vanillaIds?.get(registryOf('template', format))
-	const features = useMemo(() => game ? featureDataOf(version, game, own, temperature, templateSource(version, own.templates, templateIds)) : undefined, [game, own, version, temperature, templateIds, templateLoads])
+	// What a dimension of the game lists is what the game has, so its previews are made from the game alone.
+	// They stay as they are when its lists grow, which they do once its template pools and templates are found.
+	const placing = data.fromGame ? NO_OWN : own
+	const templateOf = useMemo(() => templateSource(version, placing.templates, templateIds), [version, placing.templates, templateIds, templateLoads])
+	const features = useMemo(() => game ? featureDataOf(version, game, placing, temperature, templateOf) : undefined, [game, placing, version, temperature, templateOf])
+	// Structures are put together by the editor too. Their pools, processor lists and structure sets are those of the dimension and of the game.
+	const { value: gameStructures, error: structuresError } = useLoaded(showsStructures ? `structures:${version.id}` : '', async () => showsStructures ? loadVanillaStructures(version) : undefined)
+	const structureData = useMemo(() => features && gameStructures ? structureDataOf(version, gameStructures, placing, features, templateOf) : undefined, [features, gameStructures, placing, version, templateOf])
+	// The structures that the dimension can generate: its own first, then those of the game
+	const structureIds = useMemo(() => [
+		...(data.fromGame ? [] : Object.keys(data.structures)),
+		...(vanillaIds?.get(registryOf('structure', format)) ?? []).filter(id => data.fromGame || !(id in data.structures)).sort(),
+	], [data.structures, data.fromGame, vanillaIds, format])
 	const ruleText = JSON.stringify(materialToJson(materialStore.doc))
 	const terrain = useMemo<TerrainInput>(() => ({ version, env: worldgen, settings: settingsText, rule: ruleText, seed, biome: gameBiome, chunk }), [version, worldgen, settingsText, ruleText, seed, gameBiome, chunk])
 	const placerIds = useMemo(() => [
@@ -691,11 +736,13 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 		[registryOf('placer', format)]: placerIds,
 		// A feature can place a template of the dimension, or one of the game
 		[registryOf('template', format)]: [...Object.keys(data.templates), ...(vanillaIds?.get(registryOf('template', format)) ?? []).filter(id => !(id in data.templates))],
-	} : undefined, [game, data.features, data.templates, placerIds, vanillaIds, format])
+		// A structure starts from a pool, and a pool lists templates and falls back on another pool
+		[registryOf('pool', format)]: [...Object.keys(data.pools), ...(vanillaIds?.get(registryOf('pool', format)) ?? []).filter(id => !(id in data.pools))],
+	} : undefined, [game, data.features, data.templates, data.pools, placerIds, vanillaIds, format])
 
 	if (sub === 'dimension') {
-		return <DimensionEditor version={version} data={data} custom={custom} placerIds={placerIds} carverIds={carverIds} features={features} featuresError={gameError?.message}
-			terrain={terrain} memory={session.terrain} dark={dark} onNewSeed={newSeed} />
+		return <DimensionEditor version={version} data={data} custom={custom} placerIds={placerIds} carverIds={carverIds} structureIds={structureIds} features={features} structures={structureData} featuresError={gameError?.message ?? structuresError?.message}
+			terrain={terrain} memory={session.terrain} dark={dark} onNewSeed={newSeed} onGoTo={setChunk} />
 	}
 	if (sub === 'export') {
 		return <ExportPanel version={version} data={data} editable={editable} registries={vanillaIds} onOpen={target => {
@@ -707,7 +754,7 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 		}} />
 	}
 	if (sub === 'view' || kind === undefined) {
-		return <ViewEditor version={version} tabKey={tab.id} label={label} editable={editable} defaultBiome={data.biomes[0]} env={worldgen} registries={allRegistries} material={materialStore} decoration={data.decoration} carving={data.carving} features={features} settings={settingsText}
+		return <ViewEditor version={version} tabKey={tab.id} label={label} editable={editable} defaultBiome={data.biomes[0]} env={worldgen} registries={allRegistries} material={materialStore} decoration={data.decoration} carving={data.carving} structuring={structuresError ? NO_STRUCTURING : data.structuring} structures={structureData} features={features} settings={settingsText}
 			seed={seed} chunk={chunk} onNewSeed={newSeed} dark={dark} memory={viewMemory} />
 	}
 
@@ -734,8 +781,11 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 						// A carver or placer that is deleted is also no longer used by the dimension
 						: kind === 'carver' ? { carvers: without(record.carvers, id), carving: record.carving.filter(other => other !== id) }
 							: kind === 'template' ? { templates: without(record.templates, id) }
-								: kind === 'feature' ? { features: without(record.features, id) }
-									: { placers: without(record.placers, id), decoration: record.decoration.filter(other => other !== id) }
+								: kind === 'pool' ? { pools: without(record.pools, id) }
+									// A structure that is deleted is also no longer generated by the dimension
+									: kind === 'structure' ? { structures: without(record.structures, id), structuring: record.structuring.filter(entry => entry.structure !== id) }
+										: kind === 'feature' ? { features: without(record.features, id) }
+											: { placers: without(record.placers, id), decoration: record.decoration.filter(other => other !== id) }
 		})
 		closeItem(id)
 		// The file of a template goes once no dimension has it any more
@@ -789,9 +839,13 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 			rules: { ...record.rules, ...add.rules },
 			carvers: { ...record.carvers, ...add.carvers },
 			templates: { ...record.templates, ...add.templates },
+			pools: { ...record.pools, ...add.pools },
+			structures: { ...record.structures, ...add.structures },
 			features: { ...record.features, ...add.features },
 			placers: { ...record.placers, ...add.placers },
 		}))
+		// A copy of a template of the game needs the file of the game from here on
+		for (const meta of Object.values(add.templates)) void keepTemplateFile(meta.hash)
 		openItem(id)
 	}
 
@@ -802,6 +856,7 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 		return <>
 			{strip}
 			<ItemsHome kind={kind} version={version} tab={tab} dimensionId={data.id} noun={info.noun} icon={icon} editable={editable} fromGame={data.fromGame === true}
+				pieces={kind === 'template' || kind === 'pool' ? pieces : undefined}
 				title={info.title} intro={info.intro} caption={info.caption} captionOf={kind === 'template' ? id => describeTemplate(data.templates[id]) : undefined} base={info.base} main={info.main}
 				items={idsOf(kind)} here={own} mainJson={kind === 'density' ? densityToJson(densityStore.doc, schema) : materialToJson(materialStore.doc)}
 				vanilla={ofGame} types={vanillaIds?.get(typeRegistryOf(kind, format) ?? '')} onOpen={openItem} onCreate={create} onDelete={remove} onImport={bringOver}
@@ -817,26 +872,35 @@ function Workspace({ tab, sub, label, data, custom, env, vanillaIds, dark }: Wor
 			? <NoiseEditor key={viewKey} id={activeItem} json={data.noises[activeItem]} format={format} editable={editable} env={worldgen} shape={shape} seed={seed} onNewSeed={newSeed}
 				onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ noises: { ...record.noises, [activeItem]: json } }))} />
 			: kind === 'template'
-				? <TemplateViewer key={viewKey} id={activeItem} meta={data.templates[activeItem]} version={version} dark={dark} camera={cameraOf(session.terrain, `template:${activeItem}`)} />
-				: kind === 'carver'
-					? <CarverEditor key={viewKey} id={activeItem} json={data.carvers[activeItem]} version={version} editable={editable} used={data.carving.includes(activeItem)}
-						data={features} dataError={gameError?.message} terrain={terrain} memory={session.terrain} dark={dark} onNewSeed={newSeed}
-						onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ carvers: { ...record.carvers, [activeItem]: json } }))} />
-					: kind === 'feature'
-						? <FeatureEditor key={viewKey} id={activeItem} json={data.features[activeItem]} version={version} editable={editable} data={features} dataError={gameError?.message} blocks={vanillaIds?.get('block')} known={known}
-							dark={dark} camera={cameraOf(session.terrain, `feature:${activeItem}`)}
-							onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ features: { ...record.features, [activeItem]: json } }))} />
-						: kind === 'placer'
-							? <PlacerEditor key={viewKey} id={activeItem} json={data.placers[activeItem]} version={version} editable={editable} data={features} dataError={gameError?.message} known={known} carving={data.carving}
-								terrain={terrain} memory={session.terrain} dark={dark} onNewSeed={newSeed}
-								onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ placers: { ...record.placers, [activeItem]: json } }))} />
-							: kind === 'density'
-								? <DensityEditor key={viewKey} store={activeStore!} schema={activeItem === MAIN ? schema : namedSchema} format={format} env={worldgen} registries={registries}
-									name={activeItem === MAIN ? 'final density' : activeItem} shape={shape} seed={seed} onNewSeed={newSeed}
-									preset={activeItem === MAIN ? finalDensity : data.densityFunctions[activeItem]} resetLabel={resetLabel}
-									options={options} onOptions={changeOptions} bounds={bounds} viewMemo={viewOf(viewKey)} />
-								: <MaterialEditor key={viewKey} store={activeStore!} format={format} env={worldgen} registries={registries} ruleId={activeItem === MAIN ? undefined : activeItem}
-									settings={settingsText} seed={seed} onNewSeed={newSeed} preset={activeItem === MAIN ? rule : data.rules[activeItem]} resetLabel={resetLabel}
-									defaultBiome={data.biomes[0]} options={options} onOptions={changeOptions} bounds={bounds} dark={dark} viewMemo={viewOf(viewKey)} />}
+				? <TemplateViewer key={viewKey} id={activeItem} meta={data.templates[activeItem]} version={version} fromGame={data.fromGame === true} dark={dark} camera={cameraOf(session.terrain, `template:${activeItem}`)} />
+				: kind === 'pool'
+					? <PoolEditor key={viewKey} id={activeItem} json={data.pools[activeItem]} version={version} editable={editable} data={structureData} dataError={gameError?.message ?? structuresError?.message} known={known}
+						usedBy={poolUsers(data, activeItem)}
+						onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ pools: { ...record.pools, [activeItem]: json } }))} />
+					: kind === 'structure'
+						? <StructureEditor key={viewKey} id={activeItem} json={data.structures[activeItem]} version={version} editable={editable} used={data.structuring.some(entry => entry.structure === activeItem)}
+							features={features} structures={structureData} dataError={gameError?.message ?? structuresError?.message} known={known} carving={data.carving}
+							terrain={terrain} memory={session.terrain} dark={dark} onNewSeed={newSeed}
+							onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ structures: { ...record.structures, [activeItem]: json } }))} />
+						: kind === 'carver'
+							? <CarverEditor key={viewKey} id={activeItem} json={data.carvers[activeItem]} version={version} editable={editable} used={data.carving.includes(activeItem)}
+								data={features} dataError={gameError?.message} terrain={terrain} memory={session.terrain} dark={dark} onNewSeed={newSeed}
+								onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ carvers: { ...record.carvers, [activeItem]: json } }))} />
+							: kind === 'feature'
+								? <FeatureEditor key={viewKey} id={activeItem} json={data.features[activeItem]} version={version} editable={editable} data={features} dataError={gameError?.message} blocks={vanillaIds?.get('block')} known={known}
+									dark={dark} camera={cameraOf(session.terrain, `feature:${activeItem}`)}
+									onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ features: { ...record.features, [activeItem]: json } }))} />
+								: kind === 'placer'
+									? <PlacerEditor key={viewKey} id={activeItem} json={data.placers[activeItem]} version={version} editable={editable} data={features} dataError={gameError?.message} known={known} carving={data.carving}
+										terrain={terrain} memory={session.terrain} dark={dark} onNewSeed={newSeed}
+										onChange={json => customKey !== undefined && updateCustom(customKey, record => ({ placers: { ...record.placers, [activeItem]: json } }))} />
+									: kind === 'density'
+										? <DensityEditor key={viewKey} store={activeStore!} schema={activeItem === MAIN ? schema : namedSchema} format={format} env={worldgen} registries={registries}
+											name={activeItem === MAIN ? 'final density' : activeItem} shape={shape} seed={seed} onNewSeed={newSeed}
+											preset={activeItem === MAIN ? finalDensity : data.densityFunctions[activeItem]} resetLabel={resetLabel}
+											options={options} onOptions={changeOptions} bounds={bounds} viewMemo={viewOf(viewKey)} />
+										: <MaterialEditor key={viewKey} store={activeStore!} format={format} env={worldgen} registries={registries} ruleId={activeItem === MAIN ? undefined : activeItem}
+											settings={settingsText} seed={seed} onNewSeed={newSeed} preset={activeItem === MAIN ? rule : data.rules[activeItem]} resetLabel={resetLabel}
+											defaultBiome={data.biomes[0]} options={options} onOptions={changeOptions} bounds={bounds} dark={dark} viewMemo={viewOf(viewKey)} />}
 	</>
 }

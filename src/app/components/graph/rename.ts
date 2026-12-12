@@ -114,6 +114,47 @@ function inFeature(json: unknown, kind: 'feature' | 'placer' | 'template', renam
 	}))
 }
 
+/** A template pool in which a template, a placed feature or a pool has another id. A pool names the pool that takes over when it runs out. */
+function inPool(json: unknown, kind: 'template' | 'placer' | 'pool', rename: Rename): unknown {
+	if (!isObject(json)) return json
+	const element = (value: unknown): unknown => {
+		if (!isObject(value)) return value
+		return {
+			...value,
+			...(kind === 'template' && typeof value.location === 'string' ? { location: swap(value.location, rename) } : {}),
+			...(kind === 'placer' && typeof value.feature === 'string' ? { feature: swap(value.feature, rename) } : {}),
+			...(Array.isArray(value.elements) ? { elements: value.elements.map(element) } : {}),
+		}
+	}
+	return {
+		...json,
+		...(kind === 'pool' && typeof json.fallback === 'string' ? { fallback: swap(json.fallback, rename) } : {}),
+		// Before 1.20.5 a pool says its own id
+		...(kind === 'pool' && typeof json.name === 'string' ? { name: swap(json.name, rename) } : {}),
+		...(Array.isArray(json.elements) ? { elements: json.elements.map(entry => isObject(entry) ? { ...entry, element: element(entry.element) } : entry) } : {}),
+	}
+}
+
+/** A structure in which a pool has another id: the pool that it starts from, and the pools that stand in for others */
+function poolInStructure(json: unknown, rename: Rename): unknown {
+	if (!isObject(json)) return json
+	const binding = (value: unknown): unknown => {
+		if (!isObject(value)) return value
+		return {
+			...value,
+			...(typeof value.alias === 'string' ? { alias: swap(value.alias, rename) } : {}),
+			...(typeof value.target === 'string' ? { target: swap(value.target, rename) } : {}),
+			...(Array.isArray(value.targets) ? { targets: value.targets.map(target => isObject(target) ? { ...target, data: swap(target.data, rename) } : target) } : {}),
+			...(Array.isArray(value.groups) ? { groups: value.groups.map(group => isObject(group) && Array.isArray(group.data) ? { ...group, data: group.data.map(binding) } : group) } : {}),
+		}
+	}
+	return {
+		...json,
+		...(typeof json.start_pool === 'string' ? { start_pool: swap(json.start_pool, rename) } : {}),
+		...(Array.isArray(json.pool_aliases) ? { pool_aliases: json.pool_aliases.map(binding) } : {}),
+	}
+}
+
 /** A graph of a density function in which a noise or a named density function has another id */
 function inDensityDoc(doc: GDoc | undefined, format: GraphFormat, kind: 'noise' | 'density', rename: Rename): GDoc | undefined {
 	if (!doc) return doc
@@ -200,6 +241,16 @@ export function renameItem(record: CustomDimension, kind: ItemKind, from: string
 			templates: rekey(record.templates, from, to),
 			features: mapValues(record.features, json => inFeature(json, 'template', rename, false)),
 			placers: mapValues(record.placers, json => inFeature(json, 'template', rename, false)),
+			pools: mapValues(record.pools, json => inPool(json, 'template', rename)),
+		}
+		// The jigsaw blocks inside of templates name pools as well. Those are in the files, which are made in the game.
+		case 'pool': return {
+			pools: mapValues(rekey(record.pools, from, to), json => inPool(json, 'pool', rename)),
+			structures: mapValues(record.structures, json => poolInStructure(json, rename)),
+		}
+		case 'structure': return {
+			structures: rekey(record.structures, from, to),
+			structuring: record.structuring.map(entry => entry.structure === from ? { ...entry, structure: to } : entry),
 		}
 		case 'feature': {
 			// Inside of a feature the id means the placed feature, when there is one
@@ -213,6 +264,7 @@ export function renameItem(record: CustomDimension, kind: ItemKind, from: string
 			placers: mapValues(rekey(record.placers, from, to), json => inFeature(json, 'placer', rename, true)),
 			features: mapValues(record.features, json => inFeature(json, 'placer', rename, true)),
 			decoration: record.decoration.map(id => id === from ? to : id),
+			pools: mapValues(record.pools, json => inPool(json, 'placer', rename)),
 		}
 	}
 }

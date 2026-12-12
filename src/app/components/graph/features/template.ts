@@ -9,7 +9,7 @@ import { CLOCKWISE, fullId, HORIZONTAL, isObj, list, num, shortId } from './util
 const ROTATIONS = ['none', 'clockwise_90', '180', 'counterclockwise_90']
 
 /** Blocks of a template that stand for open space */
-const OPEN = new Set(['minecraft:air', 'minecraft:cave_air', 'minecraft:void_air'])
+export const OPEN = new Set(['minecraft:air', 'minecraft:cave_air', 'minecraft:void_air'])
 
 function turned(dir: string, turns: number): string {
 	let result = dir
@@ -20,7 +20,7 @@ function turned(dir: string, turns: number): string {
 const isHorizontal = (word: string) => (HORIZONTAL as readonly string[]).includes(word)
 
 /** A block as it is after quarter turns clockwise: what it faces, what it lies along and what it connects to turn with it */
-function turnBlock(name: string, properties: Record<string, string>, turns: number): FBlock {
+export function turnBlock(name: string, properties: Record<string, string>, turns: number): FBlock {
 	if (turns === 0) return blk(name, properties)
 	const result: Record<string, string> = {}
 	for (const [key, value] of Object.entries(properties)) {
@@ -71,13 +71,13 @@ function blocksOf(template: FeatureTemplate, turns: number): (FBlock | undefined
 }
 
 /** A block as a template or a rule names it: before the template is turned */
-interface State {
+export interface State {
 	name: string
 	properties: Record<string, string>
 }
 
 /** A block state of a rule: an id, an id with properties in brackets, or an object in the spelling of either format */
-function stateOf(value: unknown): State | undefined {
+export function stateOf(value: unknown): State | undefined {
 	if (typeof value === 'string') {
 		const match = /^([^[]+)(?:\[(.*)\])?$/.exec(value)
 		if (!match) return undefined
@@ -99,7 +99,7 @@ function stateOf(value: unknown): State | undefined {
 	return { name: fullId(name), properties }
 }
 
-function isState(state: State, wanted: State | undefined) {
+export function isState(state: State, wanted: State | undefined) {
 	return wanted !== undefined && state.name === wanted.name && Object.entries(wanted.properties).every(([key, text]) => state.properties[key] === text)
 }
 

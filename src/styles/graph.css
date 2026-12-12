@@ -4308,3 +4308,107 @@ main.gx {
 	font-size: 12.5px;
 	line-height: 18px;
 }
+
+/* The structures of a dimension, each with where the game lets it start */
+.gx-structure-row {
+	flex-wrap: wrap;
+}
+
+.gx .gx-structure-row .gx-sort-select {
+	flex: 1 1 220px;
+	padding-top: 4px;
+	padding-bottom: 4px;
+}
+
+/* What the game does with a structure takes a sentence, which is shown in full */
+.gx-structure-row .gx-sort-text .gx-muted {
+	white-space: normal;
+}
+
+.gx-structure-fields {
+	display: flex;
+	align-items: end;
+	gap: 6px;
+}
+
+.gx-structure-fields label {
+	display: grid;
+	gap: 2px;
+	color: var(--gx-text-3);
+	font-size: 11px;
+	line-height: 14px;
+}
+
+.gx-sort-row.is-selected .gx-structure-fields label {
+	color: inherit;
+}
+
+.gx-structure-fields .gx-number {
+	width: 62px;
+	height: 30px;
+}
+
+.gx-structure-fields .gx-structure-salt {
+	width: 104px;
+}
+
+/* What a template pool gives: its pieces, with the jigsaw blocks of each */
+.gx-pool-list {
+	display: grid;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.gx-pool-list > li {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+	padding: 8px 10px;
+	border-radius: 10px;
+	box-shadow: 0 0 0 1px var(--gx-outline-soft);
+}
+
+.gx-pool-list > li.is-missing {
+	box-shadow: 0 0 0 1px var(--gx-danger);
+}
+
+.gx-pool-row {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+
+.gx-pool-row strong {
+	flex: 1;
+	min-width: 0;
+	font-size: 12.5px;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
+.gx-pool-chance {
+	flex: none;
+	color: var(--gx-text-2);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.gx-pool-jigsaws {
+	display: grid;
+	gap: 2px;
+	margin: 4px 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 11.5px;
+	line-height: 16px;
+}
+
+.gx-pool-jigsaws li {
+	display: flex;
+	gap: 6px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}

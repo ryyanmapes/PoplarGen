@@ -4,6 +4,8 @@ import type { VersionId } from '../../services/index.js'
 import { checkVersion } from '../../services/index.js'
 import { Deepslate } from '../previews/Deepslate.js'
 import type { Own } from './items.js'
+import type { Beard } from './structures/beard.js'
+import type { HeightSource, WorldHeights } from './structures/types.js'
 import type { GraphFormat } from './types.js'
 
 /**
@@ -204,6 +206,8 @@ interface TerrainBackend {
 	parse(json: unknown): unknown
 	build(chunkX: number): BuiltChunk
 	fill(chunkX: number, chunkZ: number): FilledChunk
+	/** The first open height above the terrain of a column, as it is before the rule, carvers and features */
+	baseHeight(x: number, z: number, type: 'WORLD_SURFACE_WG' | 'OCEAN_FLOOR_WG'): number
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -298,10 +302,42 @@ interface ModernInternals {
 	doFill(chunk: Modern.Chunk, noiseChunk: Modern.NoiseChunk): void
 }
 
-function modernBackend(d: typeof Modern, settingsJson: unknown, seed: bigint, biome: string): TerrainBackend {
+/** The density of the terrain with what structures add to it, which the game adds for every block after everything else */
+function bearded<F extends { compute(context: { x: number, y: number, z: number }): number }>(inner: F, beard: Beard): F {
+	const outer = Object.create(inner) as F & { computeVolume?: (volume: Modern.DensityVolume) => ArrayLike<number> }
+	outer.compute = context => {
+		const at = beard.column(context.x, context.z)
+		return inner.compute(context) + (at ? at(context.y) : 0)
+	}
+	const whole = (inner as { computeVolume?: (volume: Modern.DensityVolume) => number[] }).computeVolume
+	if (whole) {
+		outer.computeVolume = volume => {
+			const near = beard.near(volume.minBlockX, volume.minBlockZ, volume.maxBlockX(), volume.maxBlockZ())
+			const buffer = whole.call(inner, volume)
+			if (!near) return buffer
+			// The library may keep what it worked out, so the sum goes into a copy
+			const result = Array.prototype.slice.call(buffer) as number[]
+			for (let z = 0; z < volume.sizeZ; z += 1) {
+				for (let x = 0; x < volume.sizeX; x += 1) {
+					const at = near.column(volume.blockX(x), volume.blockZ(z))
+					if (!at) continue
+					for (let y = 0; y < volume.sizeY; y += 1) result[volume.indexUnchecked(x, y, z)] += at(volume.blockY(y))
+				}
+			}
+			return result
+		}
+	}
+	return outer
+}
+
+function modernBackend(d: typeof Modern, settingsJson: unknown, seed: bigint, biome: string, beard?: Beard): TerrainBackend {
 	const settings = d.NoiseGeneratorSettings.fromJson(settingsJson)
 	const { minY, height } = settings.noise
 	const randomState = new d.RandomState(settings, seed)
+	if (beard && !beard.empty) {
+		const state = randomState as { router: Modern.NoiseRouter }
+		state.router = { ...state.router, finalDensity: bearded(state.router.finalDensity, beard) }
+	}
 	const generator = new d.NoiseChunkGenerator(new d.FixedBiomeSource(d.Identifier.parse(biome)), settings)
 	const internals = generator as unknown as ModernInternals
 	const biomeIds = new Map<string, Modern.Identifier>()
@@ -322,6 +358,7 @@ function modernBackend(d: typeof Modern, settingsJson: unknown, seed: bigint, bi
 		defaultBlock: settings.defaultBlock,
 		onlyDefault: false,
 		parse: json => parseModernRule(d, json),
+		baseHeight: (x, z, type) => generator.getBaseHeight(x, z, type, randomState),
 		fill: (chunkX, chunkZ) => {
 			const chunk = new d.Chunk(minY, height, d.ChunkPos.create(chunkX, chunkZ))
 			const noiseChunk = internals.createNoiseChunk(randomState, chunk, false)
@@ -374,11 +411,15 @@ interface LegacyInternals {
  * The surface rules of 1.19.2. The conditions are implemented here, because the
  * library of that version leaves out noise thresholds and holes.
  */
-function legacyBackend(d: typeof Legacy, settingsJson: unknown, seed: bigint, biome: string): TerrainBackend {
+function legacyBackend(d: typeof Legacy, settingsJson: unknown, seed: bigint, biome: string, beard?: Beard): TerrainBackend {
 	// The rule is applied separately, so the terrain can be reused when the rule changes
 	const settings = d.NoiseGeneratorSettings.fromJson({ ...(isObject(settingsJson) ? settingsJson : {}), surface_rule: undefined })
 	const { minY, height } = settings.noise
 	const randomState = new d.RandomState(settings, seed)
+	if (beard && !beard.empty) {
+		const state = randomState as { router: Legacy.NoiseRouter }
+		state.router = { ...state.router, finalDensity: bearded(state.router.finalDensity, beard) }
+	}
 	const generator = new d.NoiseChunkGenerator(new d.FixedBiomeSource(d.Identifier.parse(biome)), settings)
 	const internals = generator as unknown as LegacyInternals
 
@@ -458,6 +499,7 @@ function legacyBackend(d: typeof Legacy, settingsJson: unknown, seed: bigint, bi
 		defaultBlock: settings.defaultBlock,
 		onlyDefault: true,
 		parse: json => new d.SurfaceSystem(parseRule(json), settings.defaultBlock, seed),
+		baseHeight: (x, z, type) => generator.getBaseHeight(x, z, type, randomState),
 		fill: (chunkX, chunkZ) => {
 			const chunk = new d.Chunk(minY, height, d.ChunkPos.create(chunkX, chunkZ))
 			generator.fill(randomState, chunk)
@@ -639,10 +681,11 @@ export class TerrainVolume {
 	private readonly byKey = new Map<string, number>([[AIR, 0]])
 	private readonly defaultIndex: number
 
-	constructor(env: WorldgenEnv, settingsJson: unknown, ruleJson: unknown, seed: bigint, biome: string) {
+	/** With a beard the terrain bends around the structures that the beard is of */
+	constructor(env: WorldgenEnv, settingsJson: unknown, ruleJson: unknown, seed: bigint, biome: string, beard?: Beard) {
 		this.backend = env.format === 'modern'
-			? modernBackend(env.d, settingsJson, seed, biome)
-			: legacyBackend(env.d, settingsJson, seed, biome)
+			? modernBackend(env.d, settingsJson, seed, biome, beard)
+			: legacyBackend(env.d, settingsJson, seed, biome, beard)
 		this.minY = this.backend.minY
 		this.height = this.backend.height
 		this.rule = this.backend.parse(ruleJson)
@@ -739,5 +782,38 @@ export class TerrainVolume {
 			}
 		}
 		return blocks
+	}
+}
+
+/**
+ * The heights of the terrain of a dimension as the game knows them when it decides about structures:
+ * from the final density alone, before the rule, carvers, structures and features.
+ */
+export class TerrainHeights {
+	readonly world: WorldHeights
+	private readonly backend: TerrainBackend
+	private readonly known = new Map<string, number>()
+
+	constructor(env: WorldgenEnv, settingsJson: unknown, seed: bigint, biome: string) {
+		this.backend = env.format === 'modern'
+			? modernBackend(env.d, settingsJson, seed, biome)
+			: legacyBackend(env.d, settingsJson, seed, biome)
+		this.world = { minY: this.backend.minY, maxY: this.backend.minY + this.backend.height }
+	}
+
+	/** The first open height above the terrain of a column */
+	readonly at: HeightSource = (x, z, type) => {
+		const key = `${type} ${x} ${z}`
+		let height = this.known.get(key)
+		if (height === undefined) {
+			try {
+				height = this.backend.baseHeight(x, z, type)
+			} catch (e) {
+				height = this.backend.minY
+			}
+			if (this.known.size > 20000) this.known.clear()
+			this.known.set(key, height)
+		}
+		return height
 	}
 }

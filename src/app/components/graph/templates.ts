@@ -42,6 +42,27 @@ export interface TemplateBlockData {
 	facts: [string, string][]
 }
 
+/** A jigsaw block of a template, which is where the game attaches another piece of a structure */
+export interface TemplateJigsaw {
+	x: number
+	y: number
+	z: number
+	/** Which way it points and which way is up for it, as its block state says: for example north_up */
+	orientation: string
+	/** What it is called, which is what the jigsaw of another piece asks for */
+	name: string
+	/** The name of the jigsaw that it attaches to */
+	target: string
+	/** The template pool that the piece to attach is taken from */
+	pool: string
+	/** The block that it turns into once the structure is placed */
+	finalState: string
+	/** Whether the piece that attaches may be turned around it. Only matters for a jigsaw that points up or down. */
+	rollable: boolean
+	placementPriority: number
+	selectionPriority: number
+}
+
 /** A template as it is read from its file */
 export interface ParsedTemplate {
 	size: [number, number, number]
@@ -54,6 +75,8 @@ export interface ParsedTemplate {
 	/** How often each block occurs, most common first */
 	counts: { name: string, count: number }[]
 	blockData: TemplateBlockData[]
+	/** Its jigsaw blocks, in the order in which the game goes through them: from the bottom up, then by X, then by Z */
+	jigsaws: TemplateJigsaw[]
 	/** The entities that are saved with it, most common first */
 	entities: { id: string, count: number }[]
 	/** How many variants of its blocks the file has. Only the first is read. */
@@ -145,6 +168,7 @@ export function parseTemplate(bytes: Uint8Array): ParsedTemplate {
 	const cells = new Uint16Array(sizeX * sizeY * sizeZ)
 	const counts = new Map<string, number>()
 	const blockData: TemplateBlockData[] = []
+	const jigsaws: TemplateJigsaw[] = []
 	let blocks = 0
 	root.getList('blocks', NbtType.Compound).forEach(block => {
 		const [x, y, z] = numbers(block.get('pos'))
@@ -155,7 +179,24 @@ export function parseTemplate(bytes: Uint8Array): ParsedTemplate {
 		if (NOTHING.has(kind.name)) return
 		blocks += 1
 		counts.set(kind.name, (counts.get(kind.name) ?? 0) + 1)
-		if (block.hasCompound('nbt')) blockData.push({ x, y, z, block: kind.name, facts: factsOf(block.getCompound('nbt')) })
+		if (!block.hasCompound('nbt')) return
+		const nbt = block.getCompound('nbt')
+		blockData.push({ x, y, z, block: kind.name, facts: factsOf(nbt) })
+		if (kind.name === 'minecraft:jigsaw') {
+			const orientation = kind.properties.orientation ?? 'north_up'
+			// A jigsaw that points sideways is always upright. One that points up or down can be turned unless it says otherwise.
+			const joint = text(nbt.get('joint')) ?? (/^(up|down)_/.test(orientation) ? 'rollable' : 'aligned')
+			jigsaws.push({
+				x, y, z, orientation,
+				name: fullId(text(nbt.get('name')) || 'empty'),
+				target: fullId(text(nbt.get('target')) || 'empty'),
+				pool: fullId(text(nbt.get('pool')) || 'empty'),
+				finalState: text(nbt.get('final_state')) || 'minecraft:air',
+				rollable: joint === 'rollable',
+				placementPriority: nbt.hasNumber('placement_priority') ? nbt.getNumber('placement_priority') : 0,
+				selectionPriority: nbt.hasNumber('selection_priority') ? nbt.getNumber('selection_priority') : 0,
+			})
+		}
 	})
 
 	const entities = new Map<string, number>()
@@ -172,6 +213,7 @@ export function parseTemplate(bytes: Uint8Array): ParsedTemplate {
 		blocks,
 		counts: byCount(counts).map(([name, count]) => ({ name, count })),
 		blockData: blockData.sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z),
+		jigsaws: jigsaws.sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z),
 		entities: byCount(entities).map(([id, count]) => ({ id, count })),
 		variants: Math.max(1, variants.length),
 		dataVersion: root.hasNumber('DataVersion') ? root.getNumber('DataVersion') : undefined,
@@ -219,6 +261,7 @@ export async function addTemplateFile(bytes: Uint8Array, source: string): Promis
 	const template = parseTemplate(bytes)
 	const hash = sparkmd5.ArrayBuffer.hash(bytes.slice().buffer)
 	files.set(hash, bytes)
+	unstored.delete(hash)
 	parsed.set(hash, template)
 	added.add(hash)
 	try {
@@ -286,8 +329,69 @@ const vanillaTemplates = new Map<string, ParsedTemplate | 'loading' | undefined>
 /** The files of the dimension that are being read, or could not be */
 const ownLoads = new Map<string, 'loading' | 'failed'>()
 
+/** The files of the game that were downloaded, by version and id */
+const gameFiles = new Map<string, Promise<{ meta: TemplateMeta, template: ParsedTemplate }>>()
+/** The files that are only here until the page is closed, which are those of the game */
+const unstored = new Set<string>()
+
+/**
+ * A template of the game, with what a dimension would remember of it. Its file is downloaded once
+ * and can be looked at like the file of a template of a dimension, but it is not kept by the browser.
+ */
+export function loadGameTemplate(version: Pick<GraphVersion, 'id' | 'format'>, wanted: string): Promise<{ meta: TemplateMeta, template: ParsedTemplate }> {
+	const id = fullId(wanted)
+	const key = `${version.id} ${id}`
+	let result = gameFiles.get(key)
+	if (!result) {
+		result = fetchVanillaTemplate(version, id).then(bytes => {
+			const template = parseTemplate(bytes)
+			const hash = sparkmd5.ArrayBuffer.hash(bytes.slice().buffer)
+			if (!files.has(hash)) {
+				files.set(hash, bytes)
+				unstored.add(hash)
+			}
+			parsed.set(hash, template)
+			return { meta: { hash, size: template.size, blocks: template.blocks, bytes: bytes.length, source: id }, template }
+		})
+		// Another try can work when this one did not
+		result.catch(() => gameFiles.delete(key))
+		gameFiles.set(key, result)
+	}
+	return result
+}
+
+/** Keeps the file of a template of the game for good, which is needed once a dimension of your own has a copy of it */
+export async function keepTemplateFile(hash: string) {
+	const bytes = files.get(hash)
+	if (!bytes || !unstored.has(hash)) return
+	unstored.delete(hash)
+	added.add(hash)
+	try {
+		await request('readwrite', store => store.put(bytes, hash))
+	} catch (e) {
+		// Without a database the file is there until the page is closed
+	}
+}
+
+/** How many files are being read */
+let loading = 0
+let telling: number | undefined
+
+/**
+ * Tells everyone who listens that a template was read. A structure asks for many templates at once, and
+ * making a preview again for each of them would take longer than waiting: while files are still being read
+ * the listeners hear about it a few times a second, and right away once the last one is there.
+ */
 function templateLoaded() {
-	for (const listener of [...loadListeners]) listener()
+	loading = Math.max(0, loading - 1)
+	if (telling !== undefined) {
+		if (loading > 0) return
+		clearTimeout(telling)
+	}
+	telling = window.setTimeout(() => {
+		telling = undefined
+		for (const listener of [...loadListeners]) listener()
+	}, loading > 0 ? 300 : 0)
 }
 
 /** A number that changes when a template that a preview asked for has been read, which is when the preview can be made again */
@@ -319,6 +423,7 @@ export function templateSource(version: GraphVersion, own: Record<string, Templa
 			if (state === 'failed') return undefined
 			if (state === undefined) {
 				ownLoads.set(meta.hash, 'loading')
+				loading += 1
 				loadTemplate(meta.hash).then(() => ownLoads.delete(meta.hash), () => ownLoads.set(meta.hash, 'failed')).then(templateLoaded)
 			}
 			return 'loading'
@@ -327,14 +432,15 @@ export function templateSource(version: GraphVersion, own: Record<string, Templa
 		const key = `${version.id} ${id}`
 		if (!vanillaTemplates.has(key)) {
 			vanillaTemplates.set(key, 'loading')
-			fetchVanillaTemplate(version, id).then(parseTemplate).then(template => vanillaTemplates.set(key, template), () => vanillaTemplates.set(key, undefined)).then(templateLoaded)
+			loading += 1
+			loadGameTemplate(version, id).then(({ template }) => vanillaTemplates.set(key, template), () => vanillaTemplates.set(key, undefined)).then(templateLoaded)
 		}
 		return vanillaTemplates.get(key)
 	}
 }
 
 /** Downloads the file of a template of the game */
-export function fetchVanillaTemplate(version: GraphVersion, id: string): Promise<Uint8Array> {
+export function fetchVanillaTemplate(version: Pick<GraphVersion, 'id' | 'format'>, id: string): Promise<Uint8Array> {
 	return fetchStructureTemplate(version.id, templateFolder(version.format), fullId(id).replace(/^minecraft:/, ''))
 }
 

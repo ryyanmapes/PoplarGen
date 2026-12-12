@@ -78,11 +78,13 @@ interface Props {
 	/** What the dimension remembers of the template */
 	meta: TemplateMeta
 	version: GraphVersion
+	/** Whether this is a template of the game, as a dimension of the game lists it */
+	fromGame?: boolean
 	dark: boolean
 	camera: CameraMemo
 }
 /** A template to look at: its blocks in 3D, and what its file says about them */
-export function TemplateViewer({ id, meta, version, dark, camera }: Props) {
+export function TemplateViewer({ id, meta, version, fromGame, dark, camera }: Props) {
 	const { template, error } = useTemplate(meta.hash)
 	const viewport = useRef<ViewportApi>()
 	// The height from which blocks are left out, to look inside of a build. Nothing is left out without it.
@@ -139,13 +141,15 @@ export function TemplateViewer({ id, meta, version, dark, camera }: Props) {
 						<dt>Blocks</dt>
 						<dd>{(template?.blocks ?? meta.blocks).toLocaleString('en')}, not counting air</dd>
 						<dt>File</dt>
-						<dd>{formatBytes(meta.bytes)}{meta.source ? <>, from <span class="gx-mono">{meta.source}</span></> : null}</dd>
+						<dd>{formatBytes(meta.bytes)}{fromGame ? ', of the game' : meta.source ? <>, from <span class="gx-mono">{meta.source}</span></> : null}</dd>
 						{template?.dataVersion !== undefined && <>
 							<dt>Saved in</dt>
 							<dd>{savedIn ? `Minecraft ${savedIn}` : `A version of the game with the number ${template.dataVersion}`}</dd>
 						</>}
 					</dl>
-					<p class="gx-muted">A template is only looked at here. To change it, load it in the game with a structure block, save it again and import the new file.</p>
+					<p class="gx-muted">{fromGame
+						? 'A template is only looked at here. To change this one, copy it into a dimension of your own, load the copy in the game with a structure block, save it again and import the new file.'
+						: 'A template is only looked at here. To change it, load it in the game with a structure block, save it again and import the new file.'}</p>
 				</Section>
 				{sizeY > 1 && <Section title="Display">
 					<div class="gx-fields">
@@ -201,12 +205,15 @@ export function TemplateViewer({ id, meta, version, dark, camera }: Props) {
 					</ul>
 					<p class="gx-muted">Entities are saved with the template and placed with it. They are not drawn here.</p>
 				</Section>}
-				<Section title="In the data pack" actions={<CopyButton getText={() => id} label="Copy the id" />}>
+				{fromGame && <Section title="In the game" actions={<CopyButton getText={() => id} label="Copy the id" />}>
+					<p class="gx-muted">The game has this file as <span class="gx-mono">{path}</span>. A template pool lists it as a piece of a structure, and its jigsaw blocks name the pools that the pieces next to it come from.</p>
+				</Section>}
+				{!fromGame && <Section title="In the data pack" actions={<CopyButton getText={() => id} label="Copy the id" />}>
 					<p class="gx-muted">The file is exported as <span class="gx-mono">{path}</span>.</p>
 					<p class="gx-muted">{version.format === 'modern'
 						? `A feature of the type Template places it: choose ${id} in the list of templates of the feature.`
 						: `Minecraft ${version.label} has no feature that places a template. Structures do, which the editor does not make, so the file is there for a structure that you add to the pack yourself.`}</p>
-				</Section>
+				</Section>}
 			</aside>
 		</div>
 	</div>

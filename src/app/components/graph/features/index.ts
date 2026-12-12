@@ -25,7 +25,7 @@ import { configOf, fullId, isObj, shortId } from './util.js'
 
 export { isAir, isFluid } from './blocks.js'
 export { createRandom } from './random.js'
-export type { FBlock, FeatureData, FeatureRandom, FeatureTemplate, FeatureWorld, HeightmapType, PlacedResult, PlaceResult } from './types.js'
+export type { Ctx, FBlock, FeatureData, FeatureRandom, FeatureTemplate, FeatureWorld, HeightmapType, PlacedResult, PlaceResult } from './types.js'
 
 /** How deep features can be nested before the engine stops, which is what ends features that refer to themselves */
 const MAX_DEPTH = 24
@@ -137,7 +137,7 @@ function remember(error: unknown) {
 	lastError = error instanceof BudgetError ? 'budget' : error
 }
 
-function createContext(world: FeatureWorld, random: FeatureRandom, data: FeatureData): Ctx {
+export function createContext(world: FeatureWorld, random: FeatureRandom, data: FeatureData): Ctx {
 	const env = tagEnv(data)
 	const minY = world.minY
 	const maxY = world.maxY

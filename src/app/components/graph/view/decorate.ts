@@ -1,9 +1,11 @@
 import { fetchAllPresets } from '../../../services/index.js'
 import type { FBlock, FeatureData, FeatureWorld } from '../features/index.js'
-import { createRandom, placeFeature, placePlacedFeature } from '../features/index.js'
+import { createContext, createRandom, placeFeature, placePlacedFeature } from '../features/index.js'
 import type { Own } from '../items.js'
 import { fullId } from '../items.js'
 import type { GraphVersion } from '../presets.js'
+import { placePiece } from '../structures/place.js'
+import type { StructurePlan } from '../structures/plan.js'
 import type { Carving } from './carve.js'
 import type { SliceDecorator, SliceVolume } from './slice.js'
 import { WorldSlice } from './slice.js'
@@ -135,6 +137,54 @@ function mix(seed: bigint, chunkX: number, chunkZ: number, index: number) {
 	return value
 }
 
+/**
+ * Places the structures that were planned for a slice, all at once: the game places them when it decorates
+ * a chunk, before most features. Every structure of the list of the dimension is a part of the decoration.
+ */
+export class Structuring {
+	/** How many blocks each structure of the list placed or took away */
+	readonly blocksBy: number[]
+	/** What was met that cannot be generated here */
+	readonly unsupported = new Set<string>()
+	private done = false
+
+	/** `count` is how many structures the list of the dimension has, and `firstPart` the part of the decoration that the first one is */
+	constructor(readonly plan: StructurePlan, readonly count: number, private readonly data: FeatureData, private readonly seed: bigint, private readonly seaLevel: number, private readonly firstPart: number) {
+		this.blocksBy = Array.from({ length: count }, () => 0)
+	}
+
+	/** Does nothing after the first time */
+	run(slice: WorldSlice) {
+		if (this.done) return
+		this.done = true
+		const world = new SliceFeatureWorld(slice, this.seaLevel)
+		const maxX = slice.minX + slice.sizeX - 1
+		const maxZ = slice.minZ + slice.sizeZ - 1
+		for (const start of this.plan.starts) {
+			world.part = Math.min(255, this.firstPart + start.entry)
+			const before = world.placed
+			const { pieces, waterlogging } = start.assembly
+			// Some processors measure from the middle of the bottom of the first piece
+			const first = pieces[0].box
+			const pivot = [first.minX + ((first.maxX - first.minX + 1) >> 1), first.minY, first.minZ + ((first.maxZ - first.minZ + 1) >> 1)] as const
+			try {
+				// Pieces that are features get their numbers from where the structure starts
+				const ctx = createContext(world, createRandom(mix(this.seed, start.chunkX, start.chunkZ, 7919 + start.entry)), this.data)
+				for (const piece of pieces) {
+					const { box } = piece
+					if (box.maxX < slice.minX || box.minX > maxX || box.maxZ < slice.minZ || box.minZ > maxZ) continue
+					placePiece(ctx, piece, waterlogging, pivot, this.seed, this.unsupported)
+				}
+				for (const reason of ctx.unsupported) this.unsupported.add(reason)
+			} catch (e) {
+				// Broken JSON, or more blocks than one structure may read and write: what was placed so far stays
+				this.unsupported.add('a structure that could not be placed in full')
+			}
+			this.blocksBy[start.entry] += world.placed - before
+		}
+	}
+}
+
 /** Where a placed feature ended up, and which one of the list it was */
 export interface PlacedPosition {
 	x: number
@@ -145,8 +195,9 @@ export interface PlacedPosition {
 
 /**
  * Places placed features in every chunk of a slice, the way the game decorates chunks. With carvers,
- * those cut the whole slice first, as the game carves before it places features. The blocks remember
- * what changed them: the carvers are the first parts, and the placed features come after them.
+ * those cut the whole slice first, as the game carves before it places features, and with structures
+ * those are placed next. The blocks remember what changed them: the carvers are the first parts, the
+ * structures come after them, and the placed features after those.
  */
 export class PlacerDecorator implements SliceDecorator {
 	/** The positions that the placement gave, before the features ran there */
@@ -159,8 +210,10 @@ export class PlacerDecorator implements SliceDecorator {
 	readonly blocksBy: number[]
 	private world: SliceFeatureWorld | undefined
 
-	/** The part of the decoration that the first placed feature is. The carvers are the parts before it. */
+	/** The part of the decoration that the first placed feature is. The carvers and the structures are the parts before it. */
 	readonly firstPart: number
+	/** The structures, which are placed after the carvers cut and before the first placed feature */
+	structuring: Structuring | undefined
 
 	/** `placers` are the JSON of placed features, or their ids */
 	constructor(private readonly placers: unknown[], private readonly data: FeatureData, private readonly seed: bigint, private readonly seaLevel: number, readonly carving?: Carving) {
@@ -169,9 +222,17 @@ export class PlacerDecorator implements SliceDecorator {
 		this.firstPart = (carving?.count ?? 0) + 1
 	}
 
+	/** Lets structures be placed too. `count` is how many structures the list of the dimension has, and `seed` the seed of the world. */
+	withStructures(plan: StructurePlan, count: number, seed: bigint): this {
+		this.structuring = new Structuring(plan, count, this.data, seed, this.seaLevel, this.firstPart)
+		;(this as { firstPart: number }).firstPart += count
+		return this
+	}
+
 	decorate(slice: WorldSlice, chunkX: number, chunkZ: number) {
 		// Does nothing after the first time
 		this.carving?.run(slice)
+		this.structuring?.run(slice)
 		const world = this.world ??= new SliceFeatureWorld(slice, this.seaLevel)
 		this.placers.forEach((placer, index) => {
 			// The blocks remember which placed feature they came from, so one of them can be outlined

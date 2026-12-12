@@ -1,5 +1,10 @@
 import type { VersionId } from '../../services/index.js'
 import { fetchAllPresets } from '../../services/index.js'
+import { loadVanillaStructures, structureBiomes } from './structures/data.js'
+import { spreadOf } from './structures/placement.js'
+import type { StructureEntry } from './structures/types.js'
+import type { TemplateMeta } from './templates.js'
+import { loadGameTemplate } from './templates.js'
 import type { GraphFormat } from './types.js'
 
 /** What a dimension of the game uses of the game, as the JSON of the files, by id */
@@ -10,6 +15,11 @@ export interface GameUse {
 	carvers: Record<string, unknown>
 	features: Record<string, unknown>
 	placers: Record<string, unknown>
+	/** The structures that the game generates in the biome */
+	structures: Record<string, unknown>
+	/** The pools of those structures are found afterwards, since that takes the files of their templates: see `loadGamePieces` */
+	pools: Record<string, unknown>
+	structuring: StructureEntry[]
 }
 
 type Registry = Map<string, unknown>
@@ -144,7 +154,8 @@ function idsIn(value: unknown): string[] {
 
 /**
  * What a dimension of the game uses: the density functions and noises that its noise settings lead to,
- * the rules that its rule runs, and the carvers, placed features and features of its biomes.
+ * the rules that its rule runs, the carvers, placed features and features of its biomes, and the structures
+ * that the game generates in those biomes.
  */
 export async function loadGameUse(version: VersionId, format: GraphFormat, settings: any, rule: unknown, biomes: string[]): Promise<GameUse> {
 	const modern = format === 'modern'
@@ -220,6 +231,24 @@ export async function loadGameUse(version: VersionId, format: GraphFormat, setti
 		}
 	}
 
+	// The structures that say they generate in one of the biomes, with where the game lets each start
+	const structures: Record<string, unknown> = {}
+	const structuring: StructureEntry[] = []
+	try {
+		const game = await loadVanillaStructures({ id: version })
+		const here = biomes.map(fullId)
+		for (const id of [...game.structures.keys()].sort()) {
+			const json = game.structures.get(id)
+			const where = structureBiomes(json, game)
+			if (!here.some(biome => where.has(biome))) continue
+			structures[id] = json
+			const spread = spreadOf(game.setOf.get(id)?.placement)
+			structuring.push({ structure: id, spacing: spread?.spacing ?? 0, separation: spread?.separation ?? 0, salt: spread?.salt ?? 0 })
+		}
+	} catch (e) {
+		console.warn(`[graph] The structures of ${version} could not be read`, e)
+	}
+
 	return {
 		noises: noises.files(),
 		densityFunctions: densities.files(),
@@ -227,5 +256,84 @@ export async function loadGameUse(version: VersionId, format: GraphFormat, setti
 		carvers: carvers.files(),
 		features: features.files(),
 		placers: placers.files(),
+		structures,
+		pools: {},
+		structuring,
 	}
+}
+
+/** What the structures of a dimension of the game are put together from */
+export interface GamePieces {
+	pools: Record<string, unknown>
+	templates: Record<string, TemplateMeta>
+}
+
+const EMPTY_POOL = 'minecraft:empty'
+
+/** Every pool that one of the pools of a structure can stand for */
+function aliasTargets(bindings: unknown, found: string[]) {
+	for (const binding of Array.isArray(bindings) ? bindings : []) {
+		if (!isObject(binding)) continue
+		if (typeof binding.target === 'string') found.push(binding.target)
+		for (const entry of Array.isArray(binding.targets) ? binding.targets : []) {
+			if (isObject(entry) && typeof entry.data === 'string') found.push(entry.data)
+		}
+		for (const entry of Array.isArray(binding.groups) ? binding.groups : []) {
+			if (isObject(entry)) aliasTargets(entry.data, found)
+		}
+	}
+}
+
+/** The templates that a piece of a pool places: one, or those of a list of pieces */
+function templatesOf(element: unknown, found: Set<string>) {
+	if (!isObject(element)) return
+	if (typeof element.location === 'string') found.add(fullId(element.location))
+	for (const inner of Array.isArray(element.elements) ? element.elements : []) templatesOf(inner, found)
+}
+
+/**
+ * The template pools and templates of the game that some structures are put together from. A structure
+ * names the pool of its first piece, and the pools after that are named by the jigsaw blocks inside of
+ * the templates, so the file of every template is read to find them. That takes a moment the first time.
+ */
+export async function loadGamePieces(version: { id: VersionId, format: GraphFormat }, structures: Record<string, unknown>): Promise<GamePieces> {
+	const game = await loadVanillaStructures(version)
+	const pools = new Map<string, unknown>()
+	const templates = new Map<string, TemplateMeta | undefined>()
+
+	let wave: string[] = []
+	for (const json of Object.values(structures)) {
+		if (!isObject(json) || shortType(json) !== 'jigsaw') continue
+		if (typeof json.start_pool === 'string') wave.push(json.start_pool)
+		aliasTargets(json.pool_aliases, wave)
+	}
+	while (wave.length > 0) {
+		const next: string[] = []
+		const files = new Set<string>()
+		for (const id of wave.map(fullId)) {
+			const json = game.pools.get(id)
+			// A jigsaw can name a pool that only exists as another name for a pool. The empty pool is what every pool ends in.
+			if (pools.has(id) || id === EMPTY_POOL || !isObject(json)) continue
+			pools.set(id, json)
+			if (typeof json.fallback === 'string') next.push(json.fallback)
+			for (const entry of Array.isArray(json.elements) ? json.elements : []) {
+				if (isObject(entry)) templatesOf(entry.element, files)
+			}
+		}
+		// The files of one round are read together
+		await Promise.all([...files].filter(id => !templates.has(id)).map(async id => {
+			templates.set(id, undefined)
+			try {
+				const { meta, template } = await loadGameTemplate(version, id)
+				templates.set(id, meta)
+				for (const jigsaw of template.jigsaws) next.push(jigsaw.pool)
+			} catch (e) {
+				console.warn(`[graph] The template ${id} of ${version.id} could not be read`, e)
+			}
+		}))
+		wave = next
+	}
+
+	const sorted = <T>(map: Map<string, T | undefined>) => Object.fromEntries([...map].filter((entry): entry is [string, T] => entry[1] !== undefined).sort((a, b) => a[0].localeCompare(b[0])))
+	return { pools: sorted(pools), templates: sorted(templates) }
 }

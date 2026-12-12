@@ -6,11 +6,13 @@ import { materialSerializer } from '../material/convert.js'
 import type { FeatureData } from '../features/index.js'
 import { ruleName } from '../material/schema.js'
 import type { GraphVersion } from '../presets.js'
+import type { StructurePlan } from '../structures/plan.js'
+import type { StructureData, StructureEntry } from '../structures/types.js'
 import type { GraphStore } from '../store.js'
 import { useStore, useStructure } from '../store.js'
 import { Field, IconButton, prettyId, Section, Segmented, Select, Slider, Switch, useStoredFlag } from '../ui.jsx'
 import type { ViewportApi } from '../Viewport2D.jsx'
-import type { WorldgenEnv } from '../worldgen.js'
+import type { TerrainHeights, WorldgenEnv } from '../worldgen.js'
 import { TerrainVolume } from '../worldgen.js'
 import { Carving, carveSettingsOf } from './carve.js'
 import { PlacerDecorator } from './decorate.js'
@@ -19,6 +21,7 @@ import { flatLooks, loadedTexturedLooks, loadTexturedLooks } from './looks.js'
 import type { SliceRenderer } from './renderer.js'
 import type { Hit } from './slice.js'
 import { WorldSlice } from './slice.js'
+import { useStructurePlan } from './terrain.js'
 import type { Box, CameraMemo, CameraMode } from './Viewport3D.jsx'
 import { Viewport3D } from './Viewport3D.jsx'
 
@@ -47,6 +50,10 @@ export interface ViewMemory {
 	slice?: WorldSlice
 	/** What the features of the slice referred to when it was made */
 	features?: unknown
+	/** The structures that the slice was made with */
+	plan?: StructurePlan
+	/** The heights of the terrain that structures are planned with */
+	heights?: { key: string, value: TerrainHeights }
 }
 
 export function createViewMemory(): ViewMemory {
@@ -87,7 +94,11 @@ interface Props {
 	decoration: string[]
 	/** The ids of the carvers of the dimension, which cut the terrain before features are placed */
 	carving: string[]
-	/** What carvers and features can refer to. Only needed when the dimension has carvers or places features. */
+	/** The structures of the dimension, with where each starts */
+	structuring: StructureEntry[]
+	/** What structures can refer to. Only needed when the dimension has structures. */
+	structures: StructureData | undefined
+	/** What carvers, structures and features can refer to. Only needed when the dimension has any of them. */
 	features: FeatureData | undefined
 	/** The noise settings as a JSON string, with the final density as it is now */
 	settings: string | undefined
@@ -99,7 +110,7 @@ interface Props {
 	memory: ViewMemory
 }
 /** Shows a piece of the world in 3D, as it is after the final density and the rule */
-export function ViewEditor({ version, tabKey, label, editable, defaultBiome, env, registries, material, decoration, carving, features, settings, seed, chunk, onNewSeed, dark, memory }: Props) {
+export function ViewEditor({ version, tabKey, label, editable, defaultBiome, env, registries, material, decoration, carving, structuring, structures, features, settings, seed, chunk, onNewSeed, dark, memory }: Props) {
 	useStore(material)
 	const materialDoc = useStructure(material.doc)
 	const rule = useMemo(() => JSON.stringify(materialSerializer(materialDoc).root()), [materialDoc])
@@ -125,30 +136,36 @@ export function ViewEditor({ version, tabKey, label, editable, defaultBiome, env
 	const viewport = useRef<ViewportApi>()
 	Object.assign(memory, { chunksX, chunksZ, biome, biomeOf: tabKey, top, speed })
 
+	// The structures of the dimension that reach into the slice, which the terrain bends around
+	const planning = useStructurePlan({ version, env, settings, seed, biome, chunk }, memory, chunksX, chunksZ, { entries: structuring, data: structures })
+	const plan = planning.wanted ? planning.plan : undefined
 	// What the terrain refers to by id is part of what it is, so the view is made again when that changes
 	const key = `${version.id}\n${env?.rev}\n${seed}\n${chunk[0]} ${chunk[1]}\n${biome}\n${chunksX}x${chunksZ}\n${rule}\n${settings}\n${decoration.join(' ')}\n${carving.join(' ')}`
-	// The world waits for what the game has of features and block tags when the dimension has carvers or places features
-	const decorated = decoration.length > 0 || carving.length > 0
+	// The world waits for what the game has of features and block tags when the dimension has carvers, structures or places features
+	const decorated = decoration.length > 0 || carving.length > 0 || planning.wanted
 	const placing = decorated ? features : undefined
-	const waiting = decorated && !features
+	// It also waits for the templates of its structures, so the world is not made once without them and once with them
+	const waiting = (decorated && !features) || (planning.wanted && !plan)
 	const built = useMemo(() => {
 		if (!env || !settings || waiting) return undefined
-		if (memory.key === key && memory.slice && memory.features === placing) return { slice: memory.slice }
+		if (memory.key === key && memory.slice && memory.features === placing && memory.plan === plan) return { slice: memory.slice }
 		try {
 			const parsed = JSON.parse(settings)
-			const volume = new TerrainVolume(env, parsed, JSON.parse(rule), seed, biome)
+			const volume = new TerrainVolume(env, parsed, JSON.parse(rule), seed, biome, planning.beard)
 			const carveSettings = carveSettingsOf(parsed)
 			const carvers = placing && carving.length > 0 ? new Carving(carving, placing, seed, carveSettings) : undefined
 			const decorator = placing ? new PlacerDecorator(decoration, placing, seed, carveSettings.seaLevel, carvers) : undefined
+			if (decorator && plan) decorator.withStructures(plan, structuring.length, seed)
 			const slice = new WorldSlice(volume, chunksX, chunksZ, decorator, chunk)
 			memory.key = key
 			memory.slice = slice
 			memory.features = placing
+			memory.plan = plan
 			return { slice }
 		} catch (e) {
 			return { error: e instanceof Error ? e.message : String(e) }
 		}
-	}, [env, key, placing, waiting])
+	}, [env, key, placing, waiting, plan])
 	const slice = built?.slice
 
 	// The models and textures of the game are only downloaded when they are wanted
@@ -247,7 +264,7 @@ export function ViewEditor({ version, tabKey, label, editable, defaultBiome, env
 				<Viewport3D label={`The terrain of ${label} in 3D`} box={box} frameKey={slice ? `${chunksX}x${chunksZ}` : undefined} memo={memory.camera}
 					mode={flying ? 'fly' : 'orbit'} speed={speed} background={background} busy={progress?.busy} pick={pick} onHover={setHover} onRenderer={setRenderer}
 					onError={e => setError(e.message)} apiRef={viewport} />
-				{(!env || !settings || waiting) && <div class="gx-preview-message">Loading world generation…</div>}
+				{(!env || !settings || waiting) && <div class="gx-preview-message">{features && planning.wanted && structures ? 'Reading the templates of the structures…' : 'Loading world generation…'}</div>}
 				{message && <div class="gx-preview-message is-error" role="alert">
 					<strong>Cannot show this world</strong>
 					<span>{message}</span>
@@ -282,7 +299,7 @@ export function ViewEditor({ version, tabKey, label, editable, defaultBiome, env
 					<div class="gx-side-title">
 						<h2>World view</h2>
 						<p>{decorated
-							? `The terrain after the final density and the ${name}, with the carvers and placed features of the dimension`
+							? `The terrain after the final density and the ${name}, with the carvers, structures and placed features of the dimension`
 							: `The terrain after the final density and the ${name}`}</p>
 					</div>
 					<IconButton icon={Ico.seed} label="New seed, at another place of the world" tipSide="left" onClick={onNewSeed} />
