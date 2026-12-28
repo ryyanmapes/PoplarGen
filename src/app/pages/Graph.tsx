@@ -4,7 +4,7 @@ import { Link, route } from 'preact-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import '../../styles/graph.css'
 import { AboutPage } from '../components/graph/AboutPage.jsx'
-import { GITHUB_URL } from '../components/graph/links.js'
+import { GITHUB_URL, MISODE_SITE_URL } from '../components/graph/links.js'
 import { CarverEditor } from '../components/graph/CarverEditor.jsx'
 import { densityFromJson, densityToJson } from '../components/graph/density/convert.js'
 import { DensityEditor } from '../components/graph/density/DensityEditor.jsx'
@@ -411,7 +411,7 @@ function ExampleTab({ tab, dimension, sub, env, envError, vanillaIds, dark, onRe
 	return <>
 		<SubTabs tab={tab} dimension={dimension} sub={sub}>
 			<span>{preset.group === 'Vanilla' ? 'A dimension of the game, read-only' : `A dimension of the ${pack.label} data pack, read-only`}</span>
-			{preset.vanilla && <Link href={`/worldgen/noise-settings/?version=${version.id}&preset=${preset.vanilla}`}>Open in the generator</Link>}
+			{preset.vanilla && <a href={`${MISODE_SITE_URL}/worldgen/noise-settings/?version=${version.id}&preset=${preset.vanilla}`} target="_blank" rel="noreferrer">Open in Misode's generator</a>}
 		</SubTabs>
 		{failed
 			? <Status title={`${preset.label} could not be loaded`} message={failed.message} />

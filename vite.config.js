@@ -3,10 +3,7 @@ import html from '@rollup/plugin-html'
 import { env } from 'process'
 import { defineConfig } from 'vite'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
-const config = require('./src/config.json')
 const English = require('./src/locales/en.json')
-
-const convertFormats = ['give-command', 'loot-table', 'item-modifier', 'recipe-output']
 
 export default defineConfig({
 	server: {
@@ -30,34 +27,10 @@ export default defineConfig({
 		target: 'es2021',
 		rollupOptions: {
 			plugins: [
-				html({
-					fileName: '404.html',
-					title: '404',
-					template,
-				}),
-				...['generators', 'worldgen', 'partners', 'sounds', 'changelog', 'versions', 'guides', 'transformation', 'customized'].map(id => html({
-					fileName: `${id}/index.html`,
-					title: `${English[`title.${id}`] ?? ''} - ${getVersions()}`,
-					template,
-				})),
-				...['graph', 'graph/about', 'graph/pack', 'graph/dimension', 'graph/noise', 'graph/densities', 'graph/material-rules', 'graph/carvers', 'graph/templates', 'graph/pools', 'graph/features', 'graph/placers', 'graph/structures', 'graph/view', 'graph/export', 'graph/final-density', 'graph/material-rule'].map(id => html({
-					fileName: `${id}/index.html`,
+				// PoplarGen is the whole site: a page per address of the editor, and the same page for an address that does not exist, which leads to the editor
+				...['404.html', ...['graph', 'graph/about', 'graph/pack', 'graph/dimension', 'graph/noise', 'graph/densities', 'graph/material-rules', 'graph/carvers', 'graph/templates', 'graph/pools', 'graph/features', 'graph/placers', 'graph/structures', 'graph/view', 'graph/export', 'graph/final-density', 'graph/material-rule'].map(id => `${id}/index.html`)].map(fileName => html({
+					fileName,
 					title: English['title.graph'],
-					template: graphTemplate,
-				})),
-				...config.generators.map(m => html({
-					fileName: `${m.url}/index.html`,
-					title: `${English[m.id] ?? ''} Generator${m.category === true ? 's' : ''} - ${getVersions(m)}`,
-					template,
-				})),
-				...convertFormats.flatMap(s => convertFormats.filter(t => s !== t).map(t => [s, t])).map(([s, t]) => html({
-					fileName: `convert/${s}-to-${t}/index.html`,
-					title: `${English[`convert.format.${s}`]} to ${English[`convert.format.${t}`]} Converter - ${getVersions({ minVersion: '1.20.5' })}`,
-					template,
-				})),
-				...config.legacyGuides.map(g => html({
-					fileName: `guides/${g.id}/index.html`,
-					title: `${g.title} - ${getVersions()}`,
 					template,
 				})),
 			],
@@ -80,30 +53,7 @@ export default defineConfig({
 	],
 })
 
-function getVersions(m) {
-	const minVersion = Math.max(0, config.versions.findIndex(v => m?.minVersion === v.id))
-	const maxVersion = config.versions.findIndex(v => m?.maxVersion === v.id)
-	const versions = config.versions
-		.filter((_, i) => minVersion <= i && (maxVersion === -1 || i <= maxVersion))
-		.map(v => v.id)
-		.filter((v, _, arr) => v.length === 4 || arr.length <= 3)
-		.slice(-3)
-	return `Minecraft ${versions.join(', ')}`
-}
-
 function template({ files, title }) {
 	const source = files.html.find(f => f.fileName === 'index.html').source
 	return source.replace(/<title>.*<\/title>/, `<title>${title}</title>`)
-}
-
-// The sapling that PoplarGen shows next to its name (SAPLING_URL in src/app/pages/Graph.tsx), which its pages have on the tab of the browser
-const SAPLING_URL = 'https://raw.githubusercontent.com/misode/mcmeta/26.3-assets/assets/minecraft/textures/block/poplar_sapling.png'
-
-function graphTemplate(options) {
-	const source = template(options)
-	const icon = /<link rel="icon"[^>]*>/
-	if (!icon.test(source)) {
-		throw new Error('index.html has no <link rel="icon"> to give the PoplarGen pages their own picture')
-	}
-	return source.replace(icon, `<link rel="icon" href="${SAPLING_URL}" type="image/png">`)
 }

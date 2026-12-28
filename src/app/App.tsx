@@ -1,43 +1,33 @@
 import type { RouterOnChangeArgs } from 'preact-router'
-import { getCurrentUrl, Router } from 'preact-router'
-import { useState } from 'preact/hooks'
+import { route, Router } from 'preact-router'
+import { useEffect } from 'preact/hooks'
 import '../styles/global.css'
 import '../styles/nodes.css'
-import { Analytics } from './Analytics.js'
-import { Header } from './components/index.js'
-import { Changelog, Convert, Customized, Generator, Generators, Graph, Guide, Guides, Home, LegacyPartners, Partners, Sounds, Transformation, Versions, WhatsNew, Worldgen } from './pages/index.js'
-import { cleanUrl } from './Utils.js'
+import { HOME_HREF } from './components/graph/dimensions.js'
+import { Graph } from './pages/Graph.jsx'
+import { getPath } from './Utils.js'
+
+// PoplarGen is the whole site: the main page and every address that is not the editor's open the editor.
+// Done before the router reads the address, so that nothing else is shown first.
+if (!getPath(location.pathname).startsWith(HOME_HREF)) {
+	history.replaceState(null, '', HOME_HREF)
+}
 
 export function App() {
-	const [url, setUrl] = useState(getCurrentUrl())
-	const changeRoute = (e: RouterOnChangeArgs) => {
-		setUrl(e.url)
+	const changeRoute = (_: RouterOnChangeArgs) => {
 		window.dispatchEvent(new CustomEvent('replacestate'))
-		// Needs a timeout to ensure the title is set correctly
-		setTimeout(() => Analytics.pageview(cleanUrl(e.url)))
 	}
 
-	return <>
-		{/* The graph editor fills the whole window and has its own app bar */}
-		{!cleanUrl(url).startsWith('/graph/') && <Header />}
-		<Router onChange={changeRoute}>
-			<Home path="/" />
-			<Generators path="/generators" />
-			<Worldgen path="/worldgen" />
-			<Partners path="/partners" />
-			<LegacyPartners path="/partners/:id" />
-			<Sounds path="/sounds" />
-			<Changelog path="/changelog" />
-			<Versions path="/versions" />
-			<Transformation path="/transformation" />
-			<Customized path="/customized" />
-			<Convert path="/convert" />
-			<Convert path="/convert/:formats" />
-			<WhatsNew path="/whats-new" />
-			<Guides path="/guides" />
-			<Guide path="/guides/:id" />
-			<Graph path="/graph/:demo?" />
-			<Generator default />
-		</Router>
-	</>
+	return <Router onChange={changeRoute}>
+		<Graph path="/graph/:demo?" />
+		<ToEditor default />
+	</Router>
+}
+
+/** Where a link within the page ends up when it leads to an address that the editor does not have */
+function ToEditor(_: { default: true }) {
+	useEffect(() => {
+		route(HOME_HREF, true)
+	}, [])
+	return null
 }
