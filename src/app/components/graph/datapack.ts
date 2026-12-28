@@ -1,5 +1,7 @@
 import config from '../../Config.js'
 import { writeZip } from '../../Utils.js'
+import type { ExtraFile } from './extraFiles.js'
+import { usableExtraFiles } from './extraFiles.js'
 import type { AnyDimension, Own } from './items.js'
 import { inlineRules, mainDensityOf, mainRuleOf, NO_OWN, ownOf, registryOf } from './items.js'
 import type { DimensionData, GraphVersion } from './presets.js'
@@ -16,6 +18,8 @@ export interface PackFile {
 	json?: unknown
 	/** The contents of a file that is not JSON, such as the structure file of a template */
 	bytes?: Uint8Array
+	/** The text of an extra file of the data pack, which is written as it is */
+	text?: string
 	/** A list in the JSON to which a pack of several dimensions adds what each of them has for it, such as the biomes of a tag */
 	shared?: string
 }
@@ -117,9 +121,10 @@ export function dimensionFiles(version: GraphVersion, source: PackSource): PackF
 		const pool = version.format === 'legacy' && isObject(json) ? { name: id, ...Object.fromEntries(Object.entries(json).filter(([key]) => key !== 'name')) } : json
 		files.push({ path: filePath('worldgen/template_pool', id), what: 'Template pool, from which the pieces of a structure are picked', json: pool })
 	}
+	const placed = new Set(data.structuring.map(entry => entry.structure))
 	for (const [id, json] of Object.entries(own.structures)) {
-		// A structure only generates in the biomes that it names, and the dimension is one biome
-		files.push({ path: filePath('worldgen/structure', id), what: 'Structure', json: isObject(json) ? { ...json, biomes: [biomeId] } : json })
+		// A structure only generates in the biomes that it names. It gets the biome of every dimension that places it.
+		files.push({ path: filePath('worldgen/structure', id), what: 'Structure', json: isObject(json) ? { ...json, biomes: placed.has(id) ? [biomeId] : [] } : json, shared: 'biomes' })
 	}
 	if (!data.fromGame) {
 		for (const entry of data.structuring) {
@@ -202,8 +207,11 @@ export async function loadPackSource(version: GraphVersion, dimension: AnyDimens
 /** Since format 82 a pack tells the range of formats that it supports, before that a single number */
 const RANGED_FORMAT = 82
 
-/** The files of several dimensions as one data pack. Files that dimensions share are only included once. */
-export function packFiles(version: GraphVersion, description: string, sources: PackSource[]): PackFile[] {
+/**
+ * The files of several dimensions as one data pack. Files that dimensions share are only included once.
+ * The extra files of the data pack come last, and one with the path of a file that the editor makes takes its place.
+ */
+export function packFiles(version: GraphVersion, description: string, sources: PackSource[], extra: ExtraFile[] = []): PackFile[] {
 	const format = config.versions.find(v => v.id === version.id)!.pack_format
 	const files = new Map<string, PackFile>([['pack.mcmeta', {
 		path: 'pack.mcmeta',
@@ -223,6 +231,12 @@ export function packFiles(version: GraphVersion, description: string, sources: P
 			}
 		}
 	}
+	for (const { path, text } of usableExtraFiles(extra)) {
+		const made = files.has(path)
+		// Put last, also when it takes the place of a file from above
+		files.delete(path)
+		files.set(path, { path, what: made ? 'Extra file of the data pack, in place of the file that the editor makes' : 'Extra file of the data pack', text })
+	}
 	return [...files.values()]
 }
 
@@ -234,7 +248,7 @@ export function fileName(name: string) {
 /** Offers the files as a zip to save */
 export async function downloadPack(name: string, files: PackFile[]) {
 	const encoder = new TextEncoder()
-	const url = await writeZip(files.map(file => [file.path, file.bytes ?? encoder.encode(`${JSON.stringify(file.json, null, 2)}\n`)]))
+	const url = await writeZip(files.map(file => [file.path, file.bytes ?? encoder.encode(file.text ?? `${JSON.stringify(file.json, null, 2)}\n`)]))
 	const link = document.createElement('a')
 	link.href = url
 	link.download = `${fileName(name)}.zip`

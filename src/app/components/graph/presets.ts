@@ -1,5 +1,8 @@
 import type { VersionId } from '../../services/index.js'
 import { fetchPreset } from '../../services/index.js'
+import { offerTemplateFile } from './bundled.js'
+import type { ExtraFile } from './extraFiles.js'
+import { extraFilesOf } from './extraFiles.js'
 import { loadGamePieces, loadGameUse } from './gameUse.js'
 import type { StructureEntry } from './structures/types.js'
 import type { TemplateMeta } from './templates.js'
@@ -50,6 +53,12 @@ export interface DimensionData {
 	biomeFiles: Record<string, unknown>
 	/** The biome of the dimension. In the editor every dimension is one biome, so this is a single id. */
 	biomes: string[]
+	/**
+	 * Files that go into the data pack next to what the editor makes, such as functions and loot tables. An example
+	 * dimension has the ones that it comes with. A data pack of your own has one list for all of its dimensions,
+	 * which each of them shows here.
+	 */
+	extraFiles?: ExtraFile[]
 }
 
 /** The graphs of a dimension of your own, which are only there once they were changed */
@@ -76,6 +85,18 @@ export interface GraphPreset {
 	/** The id of the vanilla noise settings, when the preset can be opened in the generator */
 	vanilla?: string
 	load(version: VersionId, format: GraphFormat): Promise<DimensionData>
+	/** The extra files that the dimension comes with, for the page of its data pack. Left out when it has none. */
+	files?(): Promise<ExtraFile[]>
+}
+
+/** A data pack that comes with the editor: a few example dimensions that belong together. It cannot be changed. */
+export interface ExamplePack {
+	/** Used in the address of the page */
+	id: string
+	label: string
+	/** What the pack is, in a sentence */
+	about: string
+	presets: GraphPreset[]
 }
 
 export interface GraphVersion {
@@ -83,6 +104,9 @@ export interface GraphVersion {
 	/** The name of the version as players know it */
 	label: string
 	format: GraphFormat
+	/** The example data packs of the version */
+	packs: ExamplePack[]
+	/** Every example dimension of the version, which are the dimensions of its example data packs */
 	presets: GraphPreset[]
 }
 
@@ -356,16 +380,23 @@ function compact(name: string, label: string, biome: string): GraphPreset {
 }
 
 const EMPTY_RULE = { type: 'minecraft:sequence', sequence: [] }
+/** Since 26.4 noise settings have no default block, and the rule says what the terrain is made of */
+const STONE_RULE = { type: 'minecraft:block', result_state: 'minecraft:stone' }
+
+/** The rule that a dimension starts with: nothing yet, or since 26.4 the stone that used to be the default block */
+function blankRule(version: VersionId | undefined) {
+	return version !== undefined && sinceVersion(version, '26.4') ? STONE_RULE : EMPTY_RULE
+}
 
 /** Noise settings in which nothing is decided yet: no terrain and no blocks */
-function blankSettings(format: GraphFormat) {
+function blankSettings(format: GraphFormat, version?: VersionId) {
 	if (format === 'modern') {
 		return {
-			default_block: 'minecraft:stone',
+			...(version !== undefined && sinceVersion(version, '26.4') ? {} : { default_block: 'minecraft:stone' }),
 			default_fluid: 'minecraft:water',
 			disable_mob_generation: false,
 			legacy_random_source: false,
-			material_rule: EMPTY_RULE,
+			material_rule: blankRule(version),
 			noise: { height: 128, min_y: 0 },
 			noise_router: { chunk_surface_level: 0, continents: 0, depth: 0, erosion: 0, final_density: 0, ridges: 0, temperature: 0, vegetation: 0 },
 			// A sea would fill the empty world with water
@@ -392,7 +423,7 @@ function blankSettings(format: GraphFormat) {
 }
 
 /** The dimension type of the vanilla overworld in each format, with room for 128 blocks from the bottom of the world */
-function blankType(format: GraphFormat) {
+function blankType(format: GraphFormat, version?: VersionId) {
 	if (format === 'modern') {
 		return {
 			ambient_light: 0,
@@ -403,6 +434,8 @@ function blankType(format: GraphFormat) {
 				'minecraft:visual/cloud_color': '#ccffffff',
 				'minecraft:visual/cloud_height': 192.33,
 				'minecraft:visual/fog_color': '#c0d8ff',
+				// Since 26.4: what hides the sky below the horizon, as in the overworld of the game
+				...(version !== undefined && sinceVersion(version, '26.4') ? { 'minecraft:visual/has_sky_occluder': true } : {}),
 				'minecraft:visual/sky_color': '#78a7ff',
 			},
 			coordinate_scale: 1,
@@ -440,8 +473,8 @@ function blankType(format: GraphFormat) {
 	}
 }
 
-/** A dimension in which both graphs start empty */
-export function blankDimension(format: GraphFormat, id: string): DimensionData {
+/** A dimension in which both graphs start empty. The version matters since 26.4, where the rule starts with the stone that the terrain is made of. */
+export function blankDimension(format: GraphFormat, id: string, version?: VersionId): DimensionData {
 	return withDimensionId({
 		id,
 		dimension: {
@@ -452,9 +485,9 @@ export function blankDimension(format: GraphFormat, id: string): DimensionData {
 				biome_source: { type: 'minecraft:fixed', biome: id },
 			},
 		},
-		dimensionType: blankType(format),
-		settings: blankSettings(format),
-		rule: EMPTY_RULE,
+		dimensionType: blankType(format, version),
+		settings: blankSettings(format, version),
+		rule: format === 'modern' ? blankRule(version) : EMPTY_RULE,
 		densityFunctions: {},
 		noises: {},
 		rules: {},
@@ -520,27 +553,96 @@ const VANILLA = [
 	vanilla('end', 'the_end', 'End', 'minecraft:the_end'),
 ]
 
-/** The versions and example dimensions of the graph editor, newest version first */
+/**
+ * The structure files of the templates of the example data pack, by their path. Each is named by the hash of what is in it.
+ * They stay files of their own, also the small ones, so the editor does not carry them along when nobody opens the example.
+ */
+const EXAMPLE_FILES = import.meta.glob<string>('./presets/example/files/*.nbt', { query: '?url&no-inline', import: 'default', eager: true })
+
+/**
+ * A dimension of the example data pack that was made from a data pack, by make_example_pack.py next to the
+ * repository. It can go by another id than the pack gave it.
+ */
+function packed(name: string, dimensionId: string, file: () => Promise<Json>): GraphPreset {
+	return {
+		id: `example/${name}`,
+		label: name,
+		group: 'Example',
+		dimensionId,
+		load: async (_version, format) => {
+			// The editor never changes the preset, but a copy keeps that certain
+			const data = structuredClone((await file()).default) as DimensionData
+			for (const meta of Object.values(data.templates)) {
+				const url = EXAMPLE_FILES[`./presets/example/files/${meta.hash}.nbt`]
+				if (url) offerTemplateFile(meta.hash, async () => new Uint8Array(await (await fetch(url)).arrayBuffer()))
+			}
+			return data.id === dimensionId ? data : withDimensionId(data, format, dimensionId)
+		},
+		files: async () => extraFilesOf(((await file()).default as { extraFiles?: unknown }).extraFiles),
+	}
+}
+
+/** The Nether of the game as a dimension of a data pack: with files of its own, and its most common biome all over */
+const NETHER_WASTES: GraphPreset = {
+	id: 'example/nether_wastes',
+	label: 'nether_wastes',
+	group: 'Example',
+	dimensionId: 'example:nether_wastes',
+	load: async (version, format) => fromTemplate(await VANILLA[1].load(version, format), format, 'example:nether_wastes'),
+}
+
+/** The data pack that is open when the editor is first used */
+const EXAMPLE_PACK: ExamplePack = {
+	id: 'example',
+	label: 'Example',
+	about: 'Three dimensions to look around in: the Nether of the game as nothing but nether wastes, towers put together from template pools, and a dimension of lanes between barriers with its own features and stronghold.',
+	presets: [
+		NETHER_WASTES,
+		packed('pynl_towers', 'pynlgen:pynl_towers', () => import('./presets/example/pynl_towers.json')),
+		packed('amr', 'amr:amr', () => import('./presets/example/amr.json')),
+	],
+}
+
+/** The dimensions of the game as a data pack to look at. They are the game's own, so the pack needs no files for them. */
+const VANILLA_PACK: ExamplePack = {
+	id: 'vanilla',
+	label: 'Vanilla',
+	about: 'The dimensions of the game itself, each shown as its most common biome. Every tab lists what the dimension uses of the game.',
+	presets: VANILLA,
+}
+
+function version(id: VersionId, label: string, format: GraphFormat, packs: ExamplePack[]): GraphVersion {
+	return { id, label, format, packs, presets: packs.flatMap(pack => pack.presets) }
+}
+
+/** The versions and example data packs of the editor, newest version first */
 export const GRAPH_VERSIONS: GraphVersion[] = [
-	{
-		id: '26.3',
-		label: '26.3',
-		format: 'modern',
-		presets: VANILLA,
-	},
-	{
-		id: '1.19',
-		label: '1.19.2',
-		format: 'legacy',
-		presets: [
-			...VANILLA,
-			compact('cliff', 'Cliff', 'compact:cliff'),
-			compact('hollow', 'Hollow', 'compact:hollow'),
-			compact('rim', 'Rim', 'compact:rim'),
-			compact('sunken', 'Sunken', 'compact:all_sunken'),
-		],
-	},
+	version('26.4', '26.4.1', 'modern', [VANILLA_PACK]),
+	version('26.3', '26.3', 'modern', [EXAMPLE_PACK, VANILLA_PACK]),
+	version('1.19', '1.19.2', 'legacy', [
+		VANILLA_PACK,
+		{
+			id: 'compact',
+			label: 'Compact',
+			about: 'The four dimensions of the Compact data pack.',
+			presets: [
+				compact('cliff', 'Cliff', 'compact:cliff'),
+				compact('hollow', 'Hollow', 'compact:hollow'),
+				compact('rim', 'Rim', 'compact:rim'),
+				compact('sunken', 'Sunken', 'compact:all_sunken'),
+			],
+		},
+	]),
 ]
+
+/** The example data pack that is open when the editor is first used, with the version that it is for */
+export const DEFAULT_EXAMPLE = { version: '26.3' as VersionId, pack: EXAMPLE_PACK.id }
+
+/** Whether a version of the game is at least another one, by the ids that the editor has for them */
+export function sinceVersion(id: VersionId, wanted: '26.3' | '26.4') {
+	const order = ['1.19', '26.3', '26.4']
+	return order.indexOf(id) >= order.indexOf(wanted)
+}
 
 export function findVersion(idOrLabel: string | undefined) {
 	return GRAPH_VERSIONS.find(v => v.id === idOrLabel || v.label === idOrLabel)

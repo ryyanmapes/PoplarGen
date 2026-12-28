@@ -548,8 +548,14 @@ export function Viewport2D({ source, frame, frameKey, label, axes, invertY, limi
 		style={cursor ? { cursor } : undefined}
 		aria-label={`${label}. Drag to pan, scroll to zoom, double-click to reset.`}
 		onKeyDown={onKeyDown}
+		// A press on something that is selected makes the browser drag the selection along, as a picture of it,
+		// and that takes the pointer away from the view: the line or the view that was grabbed stays where it is
+		onDragStart={e => e.preventDefault()}
 		onPointerDown={e => {
 			if (e.button !== 0 && e.button !== 1) return
+			// A selection that reaches over the view, left by a press that just missed a handle, would only be in the way
+			const selection = window.getSelection()
+			if (selection && !selection.isCollapsed) selection.removeAllRanges()
 			const guide = e.button === 0 && latest.current.onGuideDrag ? guideOf(e) : undefined
 			dragging.current = { x: e.clientX, y: e.clientY, guide }
 			try {

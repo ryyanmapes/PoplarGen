@@ -3,7 +3,8 @@ import { NbtFile, NbtType } from 'deepslate/nbt'
 import { useEffect, useState } from 'preact/hooks'
 import sparkmd5 from 'spark-md5'
 import { fetchStructureTemplate } from '../../services/index.js'
-import { listCustom, loadCustom } from './dimensions.js'
+import { bundledTemplateFile } from './bundled.js'
+import { listCustom, loadPack } from './dimensions.js'
 import type { GraphVersion } from './presets.js'
 import type { GraphFormat } from './types.js'
 import type { SliceVolume } from './view/slice.js'
@@ -25,6 +26,11 @@ export interface TemplateMeta {
 	bytes: number
 	/** Where the file came from: the name of a file, or the id of a template of the game */
 	source: string
+	/**
+	 * The template pools that its jigsaw blocks take pieces from. That is how a template refers to other things,
+	 * which its file tells and no JSON does. Absent for a template from before this was kept.
+	 */
+	pools?: string[]
 }
 
 export interface TemplateBlock {
@@ -253,6 +259,28 @@ function request<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => ID
 	}))
 }
 
+/** The template pools that the jigsaw blocks of a template name, other than the empty one */
+export function poolsOf(template: ParsedTemplate): string[] {
+	return [...new Set(template.jigsaws.map(jigsaw => jigsaw.pool))].filter(pool => pool !== 'minecraft:empty').sort()
+}
+
+/**
+ * Reads the pools of the templates that were kept before templates told them, from their files.
+ * Gives those templates with their pools, by their id, or nothing when there are none.
+ */
+export async function readTemplatePools(templates: Record<string, TemplateMeta>): Promise<Record<string, TemplateMeta> | undefined> {
+	const result: Record<string, TemplateMeta> = {}
+	for (const [id, meta] of Object.entries(templates)) {
+		if (meta.pools !== undefined) continue
+		try {
+			result[id] = { ...meta, pools: poolsOf(await loadTemplate(meta.hash)) }
+		} catch (e) {
+			// A file that is gone or cannot be read tells nothing
+		}
+	}
+	return Object.keys(result).length > 0 ? result : undefined
+}
+
 /**
  * Keeps a structure file and tells what it is. Throws when the file cannot be read as a template.
  * `source` is where it came from, for people to recognise it by.
@@ -269,7 +297,7 @@ export async function addTemplateFile(bytes: Uint8Array, source: string): Promis
 	} catch (e) {
 		// Without a database the file is there until the page is closed
 	}
-	return { hash, size: template.size, blocks: template.blocks, bytes: bytes.length, source }
+	return { hash, size: template.size, blocks: template.blocks, bytes: bytes.length, source, pools: poolsOf(template) }
 }
 
 /** The file of a template, or nothing when this browser no longer has it */
@@ -284,6 +312,19 @@ export async function templateBytes(hash: string): Promise<Uint8Array | undefine
 		}
 	} catch (e) {
 		// No database, so no file
+	}
+	// The templates of the examples come with the editor. Their files are not kept by the browser until a data pack has a copy.
+	try {
+		const bundled = await bundledTemplateFile(hash)
+		if (bundled) {
+			if (!files.has(hash)) {
+				files.set(hash, bundled)
+				unstored.add(hash)
+			}
+			return bundled
+		}
+	} catch (e) {
+		// A file that cannot be downloaded is a file that is not there
 	}
 	return undefined
 }
@@ -351,7 +392,7 @@ export function loadGameTemplate(version: Pick<GraphVersion, 'id' | 'format'>, w
 				unstored.add(hash)
 			}
 			parsed.set(hash, template)
-			return { meta: { hash, size: template.size, blocks: template.blocks, bytes: bytes.length, source: id }, template }
+			return { meta: { hash, size: template.size, blocks: template.blocks, bytes: bytes.length, source: id, pools: poolsOf(template) }, template }
 		})
 		// Another try can work when this one did not
 		result.catch(() => gameFiles.delete(key))
@@ -362,7 +403,7 @@ export function loadGameTemplate(version: Pick<GraphVersion, 'id' | 'format'>, w
 
 /** Keeps the file of a template of the game for good, which is needed once a dimension of your own has a copy of it */
 export async function keepTemplateFile(hash: string) {
-	const bytes = files.get(hash)
+	const bytes = files.get(hash) ?? await templateBytes(hash)
 	if (!bytes || !unstored.has(hash)) return
 	unstored.delete(hash)
 	added.add(hash)
@@ -445,14 +486,14 @@ export function fetchVanillaTemplate(version: Pick<GraphVersion, 'id' | 'format'
 }
 
 /**
- * Throws away the files that no dimension has a template of any more. Files that were added
- * since the page opened stay, since the dimension that they are for may not be stored yet.
+ * Throws away the files that no data pack has a template of any more. Files that were added
+ * since the page opened stay, since the data pack that they are for may not be stored yet.
  */
 export async function sweepTemplates() {
 	try {
 		const used = new Set<string>(added)
 		for (const meta of listCustom()) {
-			for (const template of Object.values(loadCustom(meta.key)?.templates ?? {})) used.add(template.hash)
+			for (const template of Object.values(loadPack(meta.key)?.templates ?? {})) used.add(template.hash)
 		}
 		const stored = await request('readonly', store => store.getAllKeys())
 		for (const key of stored) {

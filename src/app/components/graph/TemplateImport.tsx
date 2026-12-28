@@ -20,28 +20,26 @@ interface Props {
 	onCreate: (id: string, meta: TemplateMeta) => void
 }
 
-/** Adds templates to a dimension: from structure files, or as copies of the templates of the game */
-export function NewTemplates(props: Props) {
+/** Adds templates to a dimension from structure files */
+export function TemplateFiles(props: Props) {
 	const { dimensionId, here, vanilla, onCreate } = props
-	return <>
-		<FileImport<Uint8Array> noun="template" heading="Import your own" extension=".nbt" choose="Choose structure files"
-			hint={<>or drop them here. These are the <span class="gx-mono">.nbt</span> files that a structure block saves.</>}
-			help={<>
+	return <FileImport<Uint8Array> noun="template" extension=".nbt" choose="Choose structure files"
+		hint={<>or drop them here. These are the <span class="gx-mono">.nbt</span> files that a structure block saves.</>}
+		help={<>
 				To make one, build something in the game, save it with a structure block, and take the file from the <span class="gx-mono">generated</span> folder of the world.
 				A template keeps what is inside of its blocks, such as the command of a command block.
-			</>}
-			idNote="The id is how a feature refers to the template, and where its file goes in the data pack."
-			dimensionId={dimensionId} here={here} vanilla={vanilla}
-			read={async file => {
-				const bytes = new Uint8Array(await file.arrayBuffer())
-				return { value: bytes, about: describeTemplate(parseTemplate(bytes)) }
-			}}
-			onImport={async (id, bytes, file) => onCreate(id, await addTemplateFile(bytes, file))} />
-		<CopyVanilla {...props} />
-	</>
+		</>}
+		idNote="The id is how a feature refers to the template, and where its file goes in the data pack."
+		dimensionId={dimensionId} here={here} vanilla={vanilla}
+		read={async file => {
+			const bytes = new Uint8Array(await file.arrayBuffer())
+			return { value: bytes, about: describeTemplate(parseTemplate(bytes)) }
+		}}
+		onImport={async (id, bytes, file) => onCreate(id, await addTemplateFile(bytes, file))} />
 }
 
-function CopyVanilla({ version, dimensionId, here, vanilla, onCreate }: Props) {
+/** Adds templates to a dimension as copies of the templates of the game */
+export function CopyVanilla({ version, dimensionId, here, vanilla, onCreate }: Props) {
 	const [query, setQuery] = useState('')
 	const [busy, setBusy] = useState<string>()
 	const [failure, setFailure] = useState<string>()
@@ -64,8 +62,7 @@ function CopyVanilla({ version, dimensionId, here, vanilla, onCreate }: Props) {
 		setBusy(undefined)
 	}
 
-	return <section class="gx-card" aria-label="Copy templates of the game">
-		<h3>Copy from Minecraft</h3>
+	return <div class="gx-add-body" role="group" aria-label="Copy templates of the game">
 		{vanilla.length === 0
 			? <p class="gx-muted" role="status">Loading the templates of the game…</p>
 			: <>
@@ -94,6 +91,6 @@ function CopyVanilla({ version, dimensionId, here, vanilla, onCreate }: Props) {
 				{matches.length > shown.length && <p class="gx-muted">These are the first {shown.length} of {matches.length}. Search to find the others.</p>}
 			</>}
 		{failure && <p class="gx-field-error" role="alert">{failure}</p>}
-		<p class="gx-muted">The game uses these for its structures, such as villages and shipwrecks. A copy is a template of this dimension, under an id of its own.</p>
-	</section>
+		<p class="gx-muted">The game uses these for its structures, such as villages and shipwrecks. A copy is a template of this data pack, under an id of its own.</p>
+	</div>
 }

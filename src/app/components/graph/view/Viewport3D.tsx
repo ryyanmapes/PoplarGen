@@ -415,8 +415,12 @@ export function Viewport3D<H extends { distance: number }>({ label, box, frameKe
 		onKeyUp={e => keys.current.delete(e.code)}
 		onBlur={() => keys.current.clear()}
 		onContextMenu={e => e.preventDefault()}
+		// A press on something that is selected would make the browser drag the selection along and take the pointer away
+		onDragStart={e => e.preventDefault()}
 		onPointerDown={e => {
 			if (e.button > 2 || !camera.current) return
+			const selection = window.getSelection()
+			if (selection && !selection.isCollapsed) selection.removeAllRanges()
 			pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
 			// While flying, Shift goes down, so it does not change what a drag does
 			const moves = e.button !== 0 || (e.shiftKey && latest.current.mode !== 'fly')

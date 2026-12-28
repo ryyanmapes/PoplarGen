@@ -19,7 +19,6 @@ interface Chosen<T> {
 interface Props<T> {
 	/** What one of the things is called that the files are, for example "feature" */
 	noun: string
-	heading: string
 	/** The ending of the files, with its dot: .json */
 	extension: string
 	/** What the button says that opens the files of the computer */
@@ -48,7 +47,7 @@ let nextKey = 1
  * Brings files of the computer into a dimension. They are chosen or dropped, each gets an id
  * that is made from its name and can be changed, and then they are imported together.
  */
-export function FileImport<T>({ noun, heading, extension, choose, hint, help, idNote, dimensionId, here, vanilla, read, onImport }: Props<T>) {
+export function FileImport<T>({ noun, extension, choose, hint, help, idNote, dimensionId, here, vanilla, read, onImport }: Props<T>) {
 	const [chosen, setChosen] = useState<Chosen<T>[]>([])
 	const [busy, setBusy] = useState(false)
 	const [failure, setFailure] = useState<string>()
@@ -89,7 +88,7 @@ export function FileImport<T>({ noun, heading, extension, choose, hint, help, id
 
 	const problemOf = (row: Chosen<T>) => !row.readable ? row.about
 		: !isValidId(row.id) ? `An id is a namespace and a name with a colon in between, in lowercase letters, digits and underscores. For example ${prefix}:${nameOf(row.file)}`
-			: row.id in here ? `This dimension already has a ${noun} ${row.id}.`
+			: row.id in here ? `This data pack already has a ${noun} ${row.id}.`
 				: vanilla.includes(row.id) ? `The game already has a ${noun} ${row.id}. Yours would replace it for every dimension, so pick another id.`
 					: chosen.some(other => other !== row && other.id === row.id) ? 'Another file in this list has the same id.'
 						: undefined
@@ -112,8 +111,7 @@ export function FileImport<T>({ noun, heading, extension, choose, hint, help, id
 		setBusy(false)
 	}
 
-	return <section class="gx-card" aria-label={`Import ${noun}s from files`}>
-		<h3>{heading}</h3>
+	return <div class="gx-add-body" role="group" aria-label={`Import ${noun}s from files`}>
 		<div class={`gx-drop${over ? ' is-over' : ''}`}
 			onDragOver={e => {
 				e.preventDefault()
@@ -170,5 +168,5 @@ export function FileImport<T>({ noun, heading, extension, choose, hint, help, id
 			</button>
 		</div>}
 		{chosen.length === 0 && <p class="gx-muted">{help}</p>}
-	</section>
+	</div>
 }

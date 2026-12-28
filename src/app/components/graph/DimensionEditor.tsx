@@ -1,14 +1,14 @@
 import { useMemo, useRef, useState } from 'preact/hooks'
 import { randomSeed } from '../../Utils.js'
 import type { CustomDimension } from './dimensions.js'
-import { isIdTaken, updateCustom } from './dimensions.js'
+import { updateCustom } from './dimensions.js'
 import type { FeatureData } from './features/index.js'
 import { documentName } from './FeatureEditor.jsx'
 import { Ico } from './icons.jsx'
 import { fullId } from './items.js'
 import { blockLabel, ruleName } from './material/schema.js'
 import type { DimensionData, GraphVersion } from './presets.js'
-import { biomeOf, isValidId, withDimensionId } from './presets.js'
+import { biomeOf } from './presets.js'
 import { useSessionState } from './session.js'
 import { SortableList } from './SortableList.jsx'
 import { placementType, spreadOf } from './structures/placement.js'
@@ -63,14 +63,18 @@ function fitRange(minY: number, height: number) {
 interface Props {
 	version: GraphVersion
 	data: DimensionData
-	/** The dimension when it is one of your own, which is the only kind that can be changed */
+	/** The dimension when it is of a data pack of your own, which is the only kind that can be changed */
 	custom?: CustomDimension
-	/** The ids of the placed features that exist: those of the dimension first, then those of the game */
+	/** The ids of the placed features that exist: those of the data pack first, then those of the game */
 	placerIds: string[]
-	/** The ids of the carvers that exist: those of the dimension first, then those of the game */
+	/** The ids of the carvers that exist: those of the data pack first, then those of the game */
 	carverIds: string[]
 	/** The ids of the structures that exist: those of the dimension first, then those of the game */
 	structureIds: string[]
+	/** Why the dimension cannot get an id, when it cannot */
+	idProblem: (id: string) => string | undefined
+	/** Gives the dimension another id, which its files in the data pack follow */
+	onRename: (id: string) => void
 	/** What features can refer to, once the features of the game are downloaded */
 	features: FeatureData | undefined
 	/** What structures can refer to, once the structures of the game are downloaded */
@@ -85,7 +89,7 @@ interface Props {
 	onGoTo: (chunk: [number, number]) => void
 }
 /** The basic facts of a dimension: what it is called, how high it is, its structures, and its biome with the carvers and placed features of that */
-export function DimensionEditor({ version, data, custom, placerIds, carverIds, structureIds, features, structures, featuresError, terrain: terrainInput, memory, dark, onNewSeed, onGoTo }: Props) {
+export function DimensionEditor({ version, data, custom, placerIds, carverIds, structureIds, idProblem, onRename, features, structures, featuresError, terrain: terrainInput, memory, dark, onNewSeed, onGoTo }: Props) {
 	const editable = custom !== undefined
 	const [seed, setSeed] = useSessionState('placer.seed', BigInt(1))
 	// The carver, structure or placed feature of the lists that is selected, which is the one that shows through the ground
@@ -102,7 +106,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 	const next = candidates.includes(adding) ? adding : candidates[0] ?? ''
 
 	const setDecoration = (list: string[]) => {
-		if (custom) updateCustom(custom.key, { decoration: list })
+		if (custom) updateCustom(custom.key, custom.id, { decoration: list })
 	}
 
 	const [addingCarver, setAddingCarver] = useState('')
@@ -110,7 +114,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 	const carverCandidates = useMemo(() => carverIds.filter(id => !carving.includes(fullId(id))), [carverIds, carving])
 	const nextCarver = carverCandidates.includes(addingCarver) ? addingCarver : carverCandidates[0] ?? ''
 	const setCarving = (list: string[]) => {
-		if (custom) updateCustom(custom.key, { carving: list })
+		if (custom) updateCustom(custom.key, custom.id, { carving: list })
 	}
 
 	const [addingStructure, setAddingStructure] = useState('')
@@ -120,7 +124,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 	const structureCandidates = useMemo(() => structureIds.filter(id => !structuring.some(entry => entry.structure === fullId(id))), [structureIds, structuring])
 	const nextStructure = structureCandidates.includes(addingStructure) ? addingStructure : structureCandidates[0] ?? ''
 	const setStructuring = (list: StructureEntry[]) => {
-		if (custom) updateCustom(custom.key, { structuring: list })
+		if (custom) updateCustom(custom.key, custom.id, { structuring: list })
 	}
 	const setEntry = (index: number, change: Partial<StructureEntry>) => {
 		const entry = { ...structuring[index], ...change }
@@ -252,16 +256,9 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 		setTyped(text)
 		if (!custom) return
 		const id = text.trim()
-		if (id === custom.id) {
-			setProblem(undefined)
-		} else if (!isValidId(id)) {
-			setProblem('An id is a namespace and a name with a colon in between, in lowercase letters, digits and underscores. For example custom:floating_islands')
-		} else if (isIdTaken(custom.version, id, custom.key)) {
-			setProblem(`You already have a dimension ${id} for Minecraft ${version.label}.`)
-		} else {
-			setProblem(undefined)
-			updateCustom(custom.key, withDimensionId(custom, version.format, id))
-		}
+		const why = id === custom.id ? undefined : idProblem(id)
+		setProblem(why)
+		if (id !== custom.id && why === undefined) onRename(id)
 	}
 
 	const setWorld = (minY: number, height: number) => {
@@ -270,7 +267,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 		const type = custom.dimensionType ?? {}
 		// Where portals and chorus fruit can take players follows the height, unless the template had it lower
 		const logical = Number(type.logical_height ?? world.height)
-		updateCustom(custom.key, {
+		updateCustom(custom.key, custom.id, {
 			dimensionType: { ...type, min_y: next.min, height: next.height, logical_height: logical >= world.height ? next.height : Math.min(logical, next.height) },
 		})
 	}
@@ -278,7 +275,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 	const setTerrain = (minY: number, height: number) => {
 		if (!custom) return
 		const next = fitRange(minY, height)
-		updateCustom(custom.key, { settings: { ...custom.settings, noise: { ...custom.settings?.noise, min_y: next.min, height: next.height } } })
+		updateCustom(custom.key, custom.id, { settings: { ...custom.settings, noise: { ...custom.settings?.noise, min_y: next.min, height: next.height } } })
 	}
 
 	const sea = carveSettingsOf(data.settings)
@@ -303,7 +300,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 			settings.default_fluid = typeof state === 'string' || (state === undefined && modern) ? fluid
 				: lower ? { id: fluid, properties: { level: '0' } } : { Name: fluid, Properties: { level: '0' } }
 		}
-		updateCustom(custom.key, { settings })
+		updateCustom(custom.key, custom.id, { settings })
 	}
 
 	return <div class="gx-editor">
@@ -315,8 +312,8 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 						<div>
 							<h2>{data.id}</h2>
 							<p>{editable
-								? `Your dimension for Minecraft ${version.label}, started from ${custom.template}`
-								: `${data.fromGame ? 'A dimension of the game' : 'An example'} for Minecraft ${version.label}. It cannot be changed, but it can be the template of a new dimension on the home tab.`}</p>
+								? (custom.name === data.id ? `Your dimension for Minecraft ${version.label}` : `A dimension of your data pack ${custom.name}, for Minecraft ${version.label}`)
+								: `${data.fromGame ? 'A dimension of the game' : 'An example'} for Minecraft ${version.label}. It cannot be changed, but it can be the template of a new data pack on the home tab, or of a dimension in a data pack of your own.`}</p>
 						</div>
 					</div>
 					<Lockable locked={!editable}>
@@ -398,7 +395,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 						<h3>Carvers</h3>
 						{carving.length === 0
 							? <p class="gx-home-empty">{editable
-								? 'No caves or canyons are cut out of the terrain yet. Make a carver on the Carvers tab, or pick one of the game below, and add it here.'
+								? 'No caves or canyons are cut out of the terrain of this dimension yet. Make a carver on the Carvers tab, or pick one of the game below, and add it here.'
 								: `This ${data.fromGame ? 'dimension' : 'example'} has no carvers.`}</p>
 							: <SortableList items={carving} keyOf={id => id} nameOf={id => id} label="Carvers of the dimension, in the order in which they carve" locked={!editable}
 								selected={id => selection?.kind === 'carver' && selection.id === id}
@@ -415,7 +412,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 											<strong class="gx-mono">{id}</strong>
 											<span class="gx-muted">
 												{!knownCarvers.has(id) && carverIds.length > 0 ? 'Not found: it was deleted, or the game does not have it'
-													: `${id in data.carvers && !data.fromGame ? 'A carver of this dimension' : 'A carver of the game'}${carvedBy(index)}`}
+													: `${id in data.carvers && !data.fromGame ? 'A carver of this data pack' : 'A carver of the game'}${carvedBy(index)}`}
 											</span>
 										</span>
 									</button>
@@ -498,7 +495,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 						<h3>Placed features</h3>
 						{decoration.length === 0
 							? <p class="gx-home-empty">{editable
-								? 'Nothing is placed on the terrain yet. Make a placer on the Placers tab, or pick one of the game below, and add it here.'
+								? 'Nothing is placed on the terrain of this dimension yet. Make a placer on the Placers tab, or pick one of the game below, and add it here.'
 								: `This ${data.fromGame ? 'dimension' : 'example'} places no features on its terrain.`}</p>
 							: <SortableList items={decoration} keyOf={id => id} nameOf={id => id} label="Placed features of the dimension, in the order in which they are placed" locked={!editable}
 								selected={id => selection?.kind === 'placer' && selection.id === id}
@@ -515,7 +512,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 											<strong class="gx-mono">{id}</strong>
 											<span class="gx-muted">
 												{!known.has(id) && placerIds.length > 0 ? 'Not found: it was deleted, or the game does not have it'
-													: `${id in data.placers && !data.fromGame ? 'A placer of this dimension' : 'A placed feature of the game'}${outcomeOf(index)}`}
+													: `${id in data.placers && !data.fromGame ? 'A placer of this data pack' : 'A placed feature of the game'}${outcomeOf(index)}`}
 											</span>
 										</span>
 									</button>
@@ -547,7 +544,7 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 							: <div class="gx-biome-form">
 								<Lockable locked={!editable}>
 									<TreeEditor generator="worldgen/biome" version={version.id} name={documentName(`${data.id}_biome`)} value={biome.file} hide={BIOME_LISTS}
-										onChange={json => custom && updateCustom(custom.key, record => ({ biomeFiles: { [record.biomes[0]]: json } }))} />
+										onChange={json => custom && updateCustom(custom.key, custom.id, record => ({ biomeFiles: { [record.biomes[0]]: json } }))} />
 								</Lockable>
 							</div>}
 					</section>

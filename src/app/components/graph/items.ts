@@ -2,17 +2,17 @@ import type { VersionId } from '../../services/index.js'
 import { fetchPreset } from '../../services/index.js'
 import { densityToJson } from './density/convert.js'
 import { densitySchema } from './density/schema.js'
-import type { CustomDimension, ItemKind } from './dimensions.js'
-import { MAIN } from './dimensions.js'
+import type { CustomDimension, ItemKind, Shows } from './dimensions.js'
+import { ITEM_KINDS, MAIN, RECORD_FIELD, shownIds } from './dimensions.js'
 import { materialToJson } from './material/convert.js'
-import type { DimensionData } from './presets.js'
+import type { DimensionData, Graphs } from './presets.js'
+import { fromTemplate } from './presets.js'
 import type { TemplateMeta } from './templates.js'
 import type { GDoc, GraphFormat } from './types.js'
 
 /**
- * What a dimension has besides its final density and the rule of its noise settings:
- * noises, density functions and rules with an id, which others refer to by that id.
- * This is what they are now, as the JSON of their files.
+ * What the dimensions of a data pack share, besides the final density and the rule that each has for itself:
+ * the things with an id, which others refer to by that id. This is what they are now, as the JSON of their files.
  */
 export interface Own {
 	noises: Record<string, unknown>
@@ -29,11 +29,11 @@ export interface Own {
 
 const GROUPS = ['noises', 'densities', 'rules', 'carvers', 'templates', 'pools', 'structures', 'features', 'placers'] as const
 
-/** A dimension that brings nothing of its own */
+/** A data pack that brings nothing of its own */
 export const NO_OWN: Own = { noises: {}, densities: {}, rules: {}, carvers: {}, templates: {}, pools: {}, structures: {}, features: {}, placers: {} }
 
-/** A dimension as it is stored: an example, or one of your own with the graphs that were changed */
-export type AnyDimension = DimensionData & Partial<Pick<CustomDimension, 'density' | 'material' | 'densityDocs' | 'ruleDocs'>>
+/** A dimension as the editors see it: an example, or a data pack of your own as one of its dimensions, with the graphs that were changed */
+export type AnyDimension = DimensionData & Partial<Pick<CustomDimension, 'density' | 'material' | 'densityDocs' | 'ruleDocs' | 'shows'>>
 
 export const EMPTY_RULE = { type: 'minecraft:sequence', sequence: [] }
 
@@ -105,7 +105,7 @@ export function mainRuleOf(data: AnyDimension): unknown {
 	return data.material ? ruleOf(data.material) : data.rule
 }
 
-/** Everything with an id that a dimension has, as it is now */
+/** Everything with an id that the data pack of a dimension has, as it is now */
 export function ownOf(data: AnyDimension, format: GraphFormat): Own {
 	const densities: Record<string, unknown> = {}
 	for (const [id, json] of Object.entries(data.densityFunctions)) {
@@ -268,28 +268,34 @@ export async function fetchVanillaItem(version: VersionId, format: GraphFormat, 
 	return JSON.parse(await fetchPreset(version, registryOf(kind, format), fullId(id).replace(/^minecraft:/, '')))
 }
 
-/** Another dimension, as a place to bring things over from */
+/** Another data pack or example, as a place to bring things over from */
 export interface ItemSource {
-	/** The id of the dimension */
-	id: string
+	/** What it is called */
+	label: string
 	own: Own
-	mainDensity: unknown
-	mainRule: unknown
+	/** The final density and the rule of each of its dimensions, by the id of the dimension */
+	mains: { id: string, density: unknown, rule: unknown }[]
 	/** Whether this is a dimension of the game, whose things are the game's and cannot be brought over under their own id */
 	fromGame: boolean
 }
 
-export function sourceOf(data: AnyDimension, format: GraphFormat): ItemSource {
-	return { id: data.id, own: ownOf(data, format), mainDensity: mainDensityOf(data, format), mainRule: mainRuleOf(data), fromGame: data.fromGame === true }
+/** A data pack or example as a place to bring things over from, given as each of its dimensions */
+export function sourceOf(label: string, views: AnyDimension[], format: GraphFormat): ItemSource {
+	return {
+		label,
+		own: views.length > 0 ? ownOf(views[0], format) : NO_OWN,
+		mains: views.map(view => ({ id: view.id, density: mainDensityOf(view, format), rule: mainRuleOf(view) })),
+		fromGame: views[0]?.fromGame === true,
+	}
 }
 
-/** The id that a copy of something of the game gets in a dimension: the same path in the namespace of the dimension */
+/** The id that a copy of something of the game gets in a data pack: the same path in the namespace of the pack */
 export function copyId(id: string, namespace: string) {
 	const full = fullId(id)
 	return `${namespace === 'minecraft' ? 'custom' : namespace}:${full.slice(full.indexOf(':') + 1)}`
 }
 
-/** The id that the final density or the rule of another dimension gets when it is brought over */
+/** The id that the final density or the rule of a dimension of another data pack gets when it is brought over */
 export function mainImportId(dimensionId: string, kind: ItemKind) {
 	return `${dimensionId}/${kind === 'density' ? 'final_density' : 'rule'}`
 }
@@ -302,35 +308,138 @@ export function freeItemId(wanted: string, taken: (id: string) => boolean) {
 	}
 }
 
-/**
- * What to add to a dimension to bring something over from another one: the thing itself
- * and everything of the other dimension that it refers to and that is not here yet.
- * `item` is an id, or MAIN for the final density or the rule of the other dimension.
- * From a dimension of the game only the thing itself comes over, as a copy in `namespace`:
- * what it refers to is in the game, and stays there.
- */
-export function planImport(source: ItemSource, kind: ItemKind, item: string, here: Own, namespace: string): { id: string, add: Own } {
-	const add: Own = { noises: {}, densities: {}, rules: {}, carvers: {}, templates: {}, pools: {}, structures: {}, features: {}, placers: {} }
-	const field = OWN_FIELD[kind]
-	const root = item !== MAIN ? source.own[field][item] : kind === 'density' ? source.mainDensity : source.mainRule
-	const taken = (wanted: string) => wanted in here[field]
-	const id = item === MAIN ? freeItemId(mainImportId(source.id, kind), taken)
-		: source.fromGame ? freeItemId(copyId(item, namespace), taken) : item
-	add[field][id] = structuredClone(root)
-	if (source.fromGame) return { id, add }
+function nothing(): Own {
+	return { noises: {}, densities: {}, rules: {}, carvers: {}, templates: {}, pools: {}, structures: {}, features: {}, placers: {} }
+}
 
-	const pending: unknown[] = [root]
+/** Adds to `add` everything of `own` that pieces of JSON refer to and that is not in `here` yet, and what that refers to in turn */
+function addReferred(roots: unknown[], own: Own, here: Own, add: Own) {
+	const pending = [...roots]
 	while (pending.length > 0) {
 		const json = pending.pop()
 		for (const group of GROUPS) {
-			for (const ref of mentioned(json, source.own[group])) {
+			for (const ref of mentioned(json, own[group])) {
 				if (ref in here[group] || ref in add[group]) continue
-				add[group][ref] = structuredClone(source.own[group][ref])
-				pending.push(source.own[group][ref])
+				add[group][ref] = structuredClone(own[group][ref])
+				pending.push(own[group][ref])
 			}
 		}
 	}
+}
+
+/**
+ * What to add to a data pack to bring something over from another one: the thing itself
+ * and everything of the other pack that it refers to and that is not here yet.
+ * `item` is an id, or MAIN for the final density or the rule of the `dimension` of the other pack.
+ * From a dimension of the game only the thing itself comes over, as a copy in `namespace`:
+ * what it refers to is in the game, and stays there.
+ */
+export function planImport(source: ItemSource, kind: ItemKind, item: string, here: Own, namespace: string, dimension?: string): { id: string, add: Own } {
+	const add = nothing()
+	const field = OWN_FIELD[kind]
+	const main = source.mains.find(m => m.id === dimension) ?? source.mains[0]
+	const root = item !== MAIN ? source.own[field][item] : kind === 'density' ? main?.density : main?.rule
+	const taken = (wanted: string) => wanted in here[field]
+	const id = item === MAIN ? freeItemId(mainImportId(main?.id ?? source.label, kind), taken)
+		: source.fromGame ? freeItemId(copyId(item, namespace), taken) : item
+	add[field][id] = structuredClone(root)
+	if (!source.fromGame) addReferred([root], source.own, here, add)
 	return { id, add }
+}
+
+/**
+ * A new dimension for a data pack that starts as a copy of another dimension, under another id: the dimension
+ * itself as the editors see it, and everything that it shows or refers to of where it comes from and that the pack
+ * does not have yet. A dimension of the game refers to the game, which every pack can use as it is.
+ */
+export function planDimension(template: AnyDimension, format: GraphFormat, id: string, here: Own): { dimension: DimensionData & Graphs & { shows: Shows }, add: Own, densityDocs: Record<string, GDoc>, ruleDocs: Record<string, GDoc> } {
+	const dimension = fromTemplate(template, format, id)
+	const add = nothing()
+	const own = ownOf(dimension, format)
+	// What the original shows comes along whether or not something refers to it, such as a template that no pool lists yet
+	const shown = ITEM_KINDS.map(kind => ({ kind, ids: shownIds(template, kind).filter(item => item in own[OWN_FIELD[kind]]) }))
+	for (const { kind, ids } of shown) {
+		const group = OWN_FIELD[kind]
+		for (const item of ids) {
+			if (!(item in here[group]) && !(item in add[group])) add[group][item] = structuredClone(own[group][item]) as never
+		}
+	}
+	const roots = [...rootsOf(dimension, format), ...shown.flatMap(({ kind, ids }) => ids.map(item => own[OWN_FIELD[kind]][item]))]
+	addReferred(roots, own, here, add)
+	// The new dimension shows what the original shows, in its order, and what it uses: what came along, and what the pack had under the same id already
+	const both = Object.fromEntries(GROUPS.map(group => [group, { ...here[group], ...add[group] }])) as unknown as Own
+	const referred = referredIds(roots, both)
+	const shows = Object.fromEntries(shown.map(({ kind, ids }) => [kind, [...ids, ...referred[kind].filter(item => !ids.includes(item))]])) as Shows
+	// What comes along keeps the way that its graph was laid out
+	const laidOut = (docs: Record<string, GDoc> | undefined, ids: Record<string, unknown>) => Object.fromEntries(Object.entries(docs ?? {}).filter(([other]) => other in ids))
+	return { dimension: { ...dimension, shows }, add, densityDocs: laidOut(dimension.densityDocs, add.densities), ruleDocs: laidOut(dimension.ruleDocs, add.rules) }
+}
+
+/** What a dimension has for itself that can refer to the things of its data pack */
+function rootsOf(view: AnyDimension, format: GraphFormat): unknown[] {
+	return [view.settings, mainDensityOf(view, format), mainRuleOf(view), view.carving, view.decoration, view.structuring.map(entry => entry.structure)]
+}
+
+/** The ids of everything of `own` that pieces of JSON refer to, and of what that refers to in turn, by kind */
+export function referredIds(roots: unknown[], own: Own): Shows {
+	const found = Object.fromEntries(ITEM_KINDS.map(kind => [kind, new Set<string>()])) as Record<ItemKind, Set<string>>
+	const pending = [...roots]
+	while (pending.length > 0) {
+		const json = pending.pop()
+		for (const kind of ITEM_KINDS) {
+			const items = own[OWN_FIELD[kind]]
+			for (const ref of mentioned(json, items)) {
+				if (found[kind].has(ref)) continue
+				found[kind].add(ref)
+				pending.push(items[ref])
+			}
+		}
+	}
+	return Object.fromEntries(ITEM_KINDS.map(kind => [kind, [...found[kind]]])) as Shows
+}
+
+/**
+ * What a dimension shows once it also shows a thing of its data pack: that thing, right after `after` when
+ * that is given, and everything of the pack that the thing refers to. This is how a thing of another dimension
+ * of the pack is linked: nothing is copied, both dimensions show the same thing.
+ */
+export function showingWith(view: AnyDimension & { shows: Shows }, format: GraphFormat, kind: ItemKind, id: string, after?: string): Shows {
+	const own = ownOf(view, format)
+	const referred = referredIds([own[OWN_FIELD[kind]][id]], own)
+	const shows = { ...view.shows }
+	for (const other of ITEM_KINDS) {
+		const wanted = [...(other === kind ? [id] : []), ...referred[other]].filter(item => !shows[other].includes(item))
+		if (wanted.length === 0) continue
+		const at = other === kind && after !== undefined ? shows[other].indexOf(after) : -1
+		shows[other] = at === -1 ? [...shows[other], ...wanted] : [...shows[other].slice(0, at + 1), ...wanted, ...shows[other].slice(at + 1)]
+	}
+	return shows
+}
+
+/** The dimensions that show a thing of their data pack, by their ids */
+export function showingIn(views: AnyDimension[], kind: ItemKind, id: string): string[] {
+	return views.filter(view => shownIds(view, kind).includes(id)).map(view => view.id)
+}
+
+/**
+ * A dimension with nothing but what it shows and what it uses of its data pack, which is what
+ * a data pack of that dimension alone has to have.
+ */
+export function scopeOf<T extends AnyDimension>(view: T, format: GraphFormat): T {
+	const own = ownOf(view, format)
+	const shown = ITEM_KINDS.flatMap(kind => shownIds(view, kind).map(id => own[OWN_FIELD[kind]][id]))
+	const used = referredIds([...rootsOf(view, format), ...shown], own)
+	const kept = <V>(kind: ItemKind, items: Record<string, V> | undefined): Record<string, V> => {
+		const ids = new Set([...shownIds(view, kind), ...used[kind]])
+		return Object.fromEntries(Object.entries(items ?? {}).filter(([id]) => ids.has(id)))
+	}
+	const result = { ...view }
+	for (const kind of ITEM_KINDS) Object.assign(result, { [RECORD_FIELD[kind]]: kept(kind, view[RECORD_FIELD[kind]]) })
+	if (view.densityDocs) result.densityDocs = kept('density', view.densityDocs)
+	if (view.ruleDocs) result.ruleDocs = kept('material', view.ruleDocs)
+	// All that is left is shown
+	delete result.shows
+	return result
 }
 
 /** How many things come along with what is brought over */

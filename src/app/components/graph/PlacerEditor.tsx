@@ -126,13 +126,22 @@ export function PlacerMap({ slice, revision, positions, highlight, part, label, 
 		onMouseLeave={() => onHover(undefined)} />
 }
 
+/** A few things in a sentence: "a", "a and b", "a, b and c" */
+function listed(items: string[]) {
+	return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
 interface Props {
 	id: string
 	/** The JSON of the placed feature */
 	json: unknown
 	version: GraphVersion
-	/** Whether the placer is part of a dimension of your own, which can be changed */
+	/** Whether the placer is part of a data pack of your own, which can be changed */
 	editable: boolean
+	/** The id of the dimension whose terrain the preview shows */
+	dimension: string
+	/** The ids of the dimensions of the data pack that have the placer in their list */
+	usedBy: string[]
 	data: FeatureData | undefined
 	dataError: string | undefined
 	/** The ids of the features and placed features that exist, by registry, which is what the form lets a placer refer to */
@@ -147,7 +156,7 @@ interface Props {
 	onChange: (json: unknown) => void
 }
 /** A placed feature as the form of this site, next to where it places its feature on the terrain of the dimension */
-export function PlacerEditor({ id, json, version, editable, data, dataError, known, carving, terrain, memory, dark, onNewSeed, onChange }: Props) {
+export function PlacerEditor({ id, json, version, editable, dimension, usedBy, data, dataError, known, carving, terrain, memory, dark, onNewSeed, onChange }: Props) {
 	const [seed, setSeed] = useSessionState('placer.seed', BigInt(1))
 	const [mode, setMode] = useSessionState<Mode>('placer.mode', 'map')
 	const [highlight, setHighlight] = useSessionState('placer.highlight', true)
@@ -183,7 +192,7 @@ export function PlacerEditor({ id, json, version, editable, data, dataError, kno
 					<span class="gx-dot gx-dot-lg" style={{ background: 'var(--gx-cat-shape)' }} />
 					<div class="gx-side-title">
 						<h2>Placement</h2>
-						<p>Where {id} places its feature in {TERRAIN_CHUNKS} by {TERRAIN_CHUNKS} chunks of the dimension, around {placeText(terrain.chunk)}</p>
+						<p>Where {id} places its feature in {TERRAIN_CHUNKS} by {TERRAIN_CHUNKS} chunks of {dimension}, around {placeText(terrain.chunk)}</p>
 					</div>
 					<IconButton icon={Ico.dice} label="Place again, on the same terrain" tipSide="left" onClick={() => setSeed(randomSeed())} />
 					<IconButton icon={Ico.seed} label="New seed, at another place of the world" tipSide="left" onClick={() => {
@@ -194,11 +203,11 @@ export function PlacerEditor({ id, json, version, editable, data, dataError, kno
 				</div>
 				<div class="gx-diorama-frame">
 					{mode === '3d'
-						? <Diorama slice={data ? slice : undefined} revision={revision} version={version.id} label={`The terrain of the dimension with ${id} placed on it, in 3D`} dark={dark}
+						? <Diorama slice={data ? slice : undefined} revision={revision} version={version.id} label={`The terrain of ${dimension} with ${id} placed on it, in 3D`} dark={dark}
 							memo={cameraOf(memory, 'placer')} highlight={highlight ? decorator?.firstPart ?? true : false} loading="Loading world generation…" message={problem} onDone={onDone} apiRef={viewport} />
 						: <div class="gx-placer-map-frame">
 							<PlacerMap slice={current ? slice : undefined} revision={revision} positions={current?.positions ?? []} highlight={highlight} part={decorator?.firstPart ?? 1}
-								label={`The terrain of the dimension from above, with a mark where ${id} places its feature`} onHover={setHover} />
+								label={`The terrain of ${dimension} from above, with a mark where ${id} places its feature`} onHover={setHover} />
 							{problem && <div class="gx-preview-message is-error" role="alert">
 								<strong>{problem.title}</strong>
 								<span>{problem.text}</span>
@@ -236,7 +245,9 @@ export function PlacerEditor({ id, json, version, editable, data, dataError, kno
 						<strong>Not everything can be shown here</strong>
 						<span>The game generates this, but the editor cannot yet: {current.unsupported.map(reason => prettyId(reason)).join(', ')}.</span>
 					</div>}
-					<p class="gx-muted">A placer only does something once the dimension uses it. Add it to the list on the Dimension tab.</p>
+					<p class="gx-muted">{usedBy.length > 0
+						? `${listed(usedBy)} ${usedBy.length === 1 ? 'generates this placer: it is in its list' : 'generate this placer: it is in their lists'} on the Dimension tab.`
+						: 'A placer only does something once a dimension uses it. Add it to the list of a dimension on the Dimension tab.'}</p>
 				</Section>
 				<Section title="JSON" collapsible defaultOpen={false} actions={<CopyButton getText={() => text} />}>
 					<pre class="gx-json" tabIndex={0}>{text}</pre>

@@ -43,7 +43,7 @@ function Tools() {
 		<ToolCard title="Converter" icon="convert"
 			link="/convert/"
 			desc="Turn /give commands into loot tables" />
-		<ToolCard title="Worldgen Graph Editor"
+		<ToolCard title="PoplarGen"
 			link="/graph/"
 			desc="Build the terrain of a dimension as a node graph" />
 		<ToolCard title="Customized Worlds" icon="customized"

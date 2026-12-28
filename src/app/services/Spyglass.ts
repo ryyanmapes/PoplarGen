@@ -505,7 +505,7 @@ const initialize: core.ProjectInitializer = async (ctx) => {
 	
 		meta.registerSymbolRegistrar('mcmeta-summary', {
 			checksum: versionChecksum,
-			registrar: customSymbolRegistrar(summary, release),
+			registrar: customSymbolRegistrar(summary, release, version.id),
 		})
 	} catch (e) {
 		logger.error(`Failed to register symbol registrar: ${e}`)
@@ -577,9 +577,10 @@ function registerAttributes(meta: core.MetaRegistry, release: ReleaseVersion, ve
 
 const McmetaSummaryUri = 'mcmeta://summary/registries.json'
 
-function customSymbolRegistrar(summary: McmetaSummary, release: ReleaseVersion): core.SymbolRegistrar {
+function customSymbolRegistrar(summary: McmetaSummary, release: ReleaseVersion, versionId: string): core.SymbolRegistrar {
 	return (symbols, ctx) => {
-		if (checkVersion(release, '26.4')) {
+		// The release can be a patch of the version, such as 26.4.1, which the list of versions does not have
+		if (checkVersion(versionId, '26.4')) {
 			// Hacky fix until spyglass can be updated
 			delete summary.fluids['flowing_lava']
 			delete summary.fluids['flowing_water']

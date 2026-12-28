@@ -9,12 +9,15 @@ export interface ItemTab {
 	pinned?: boolean
 	/** Explains the tab when the pointer rests on it */
 	hint?: string
+	/** The picture of the tab, which tells what kind of thing it is */
+	icon: ComponentChildren
+	/** Whether other dimensions of the data pack show this same thing */
+	linked?: boolean
 }
 
 interface Props {
 	/** What the tabs are, for screen readers */
 	label: string
-	icon: ComponentChildren
 	tabs: ItemTab[]
 	/** The id of the tab that is shown, or nothing when the home tab is */
 	active: string | null
@@ -22,7 +25,7 @@ interface Props {
 	onClose: (id: string) => void
 }
 /** The home tab of a view and what is open in it, like the tabs of the dimensions above */
-export function ItemTabs({ label, icon, tabs, active, onSelect, onClose }: Props) {
+export function ItemTabs({ label, tabs, active, onSelect, onClose }: Props) {
 	const strip = useRef<HTMLDivElement>(null)
 
 	// With many tabs the strip scrolls, the open one should not be out of sight
@@ -49,8 +52,9 @@ export function ItemTabs({ label, icon, tabs, active, onSelect, onClose }: Props
 				if (e.button === 1 && !tab.pinned) onClose(tab.id)
 			}}>
 			<button type="button" role="tab" class="gx-itab-open" aria-selected={tab.id === active} onClick={() => onSelect(tab.id)}>
-				{tab.pinned ? Ico.pin : icon}
+				{tab.icon}
 				<span class="gx-itab-name">{tab.label}</span>
+				{tab.linked && <span class="gx-itab-linked" aria-label="Linked with another dimension" title="Linked: another dimension of this data pack shows this same thing, so a change here is a change there">{Ico.link}</span>}
 			</button>
 			{!tab.pinned && <button type="button" class="gx-itab-close" aria-label={`Close ${tab.label}`} onClick={() => onClose(tab.id)}>
 				{Ico.close}

@@ -109,6 +109,8 @@ const FEATURES: Readonly<Record<string, FeatureFn>> = {
 	dripstone_cluster: speleothemCluster,
 	speleothem_cluster: speleothemCluster,
 	large_dripstone: largeDripstone,
+	// What Large Dripstone became in 26.4, where the block that it is made of can be chosen
+	large_speleothem: largeDripstone,
 	geode,
 	sculk_patch: sculkPatch,
 }
@@ -116,7 +118,7 @@ const FEATURES: Readonly<Record<string, FeatureFn>> = {
 /** The feature types of the two versions, as their registries list them */
 const FEATURE_TYPES = {
 	legacy: 'bamboo basalt_columns basalt_pillar block_column block_pile blue_ice bonus_chest chorus_plant coral_claw coral_mushroom coral_tree delta_feature desert_well disk dripstone_cluster end_gateway end_island end_spike fill_layer flower forest_rock fossil freeze_top_layer geode glowstone_blob huge_brown_mushroom huge_fungus huge_red_mushroom ice_spike iceberg kelp lake large_dripstone monster_room multiface_growth nether_forest_vegetation netherrack_replace_blobs no_bonemeal_flower no_op ore pointed_dripstone random_boolean_selector random_patch random_selector replace_single_block root_system scattered_ore sculk_patch sea_pickle seagrass simple_block simple_random_selector spring_feature tree twisting_vines underwater_magma vegetation_patch vines void_start_platform waterlogged_vegetation_patch weeping_vines',
-	modern: 'bamboo block_blob block_column block_pile blue_ice bonus_chest chorus_plant coral_claw coral_tree delta_feature disk end_gateway end_island end_platform end_podium end_spike fallen_tree fill_layer fossil freeze_top_layer geode huge_brown_mushroom huge_fungus huge_red_mushroom iceberg lake large_dripstone monster_room multiface_growth netherrack_replace_blobs no_op ore overlay projected_random_patchy_square random_boolean_selector random_neighbor_spread random_selector replace_single_block root_system scattered_ore sculk_patch sequence simple_block simple_random_selector single_block_pillar speleothem speleothem_cluster spike spring_feature stepped_column_cluster template tree underwater_magma vegetation_patch vines void_start_platform waterlogged_vegetation_patch weighted_random_selector',
+	modern: 'bamboo block_blob block_column block_pile blue_ice bonus_chest chorus_plant coral_claw coral_tree delta_feature disk end_gateway end_island end_platform end_podium end_spike fallen_tree fill_layer fossil freeze_top_layer geode huge_brown_mushroom huge_fungus huge_red_mushroom iceberg lake large_dripstone large_speleothem monster_room multiface_growth netherrack_replace_blobs no_op ore overlay projected_random_patchy_square random_boolean_selector random_neighbor_spread random_selector replace_single_block root_system scattered_ore sculk_patch sequence simple_block simple_random_selector single_block_pillar speleothem speleothem_cluster spike spring_feature stepped_column_cluster template tree underwater_magma vegetation_patch vines void_start_platform waterlogged_vegetation_patch weighted_random_selector',
 }
 
 class BudgetError extends Error {}

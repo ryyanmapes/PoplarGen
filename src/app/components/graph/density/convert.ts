@@ -66,8 +66,11 @@ export function densityFromJson(json: unknown, schema: DensitySchema, thumbs = t
 		const node = add(type, { values })
 		const known = new Set(['type'])
 		for (const field of def.fields) {
-			known.add(field.name)
-			const raw = value[field.name]
+			// A name with a dot is a field of an object in the JSON, such as the cell size of the X axis
+			const [first, second] = field.name.split('.')
+			known.add(first)
+			const inner = value[first]
+			const raw = second === undefined ? inner : isObject(inner) ? inner[second] : undefined
 			if (field.kind === 'input') {
 				if (raw === undefined) continue
 				const result = build(raw)
@@ -98,6 +101,16 @@ export function densityFromJson(json: unknown, schema: DensitySchema, thumbs = t
 		edges.push({ id: newId('e'), from: root.id, fromPort: 'out', to: output.id, toPort: 'input' })
 	}
 	return layoutDensity({ nodes, edges }, schema, thumbs)
+}
+
+/** Sets a field of the JSON of a node. A name with a dot is a field of an object in it. */
+function put(obj: Record<string, unknown>, name: string, value: unknown) {
+	const [first, second] = name.split('.')
+	if (second === undefined) {
+		obj[first] = value
+	} else {
+		obj[first] = { ...(isObject(obj[first]) ? obj[first] as Record<string, unknown> : {}), [second]: value }
+	}
 }
 
 function sorted(obj: Record<string, unknown>) {
@@ -141,9 +154,9 @@ export function densitySerializer(doc: GDoc, schema: DensitySchema) {
 						obj[field.name] = 0
 					}
 				} else if (values[field.name] !== undefined && values[field.name] !== '') {
-					obj[field.name] = values[field.name]
+					put(obj, field.name, values[field.name])
 				} else if (!(field.kind === 'enum' && field.optional)) {
-					obj[field.name] = field.def
+					put(obj, field.name, field.def)
 				}
 			}
 			result = node.type === 'output' ? obj.input : sorted(obj)

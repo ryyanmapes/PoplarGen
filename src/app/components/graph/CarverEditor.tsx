@@ -30,15 +30,22 @@ interface Outcome {
 	unsupported: string[]
 }
 
+/** A few things in a sentence: "a", "a and b", "a, b and c" */
+function listed(items: string[]) {
+	return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
 interface Props {
 	id: string
 	/** The JSON of the carver */
 	json: unknown
 	version: GraphVersion
-	/** Whether the carver is part of a dimension of your own, which can be changed */
+	/** Whether the carver is part of a data pack of your own, which can be changed */
 	editable: boolean
-	/** Whether the dimension has the carver in its list */
-	used: boolean
+	/** The id of the dimension whose terrain the preview shows */
+	dimension: string
+	/** The ids of the dimensions of the data pack that have the carver in their list */
+	usedBy: string[]
 	/** The block tags of the game, which tell what a carver may cut */
 	data: FeatureData | undefined
 	dataError: string | undefined
@@ -50,7 +57,7 @@ interface Props {
 	onChange: (json: unknown) => void
 }
 /** A carver as the form of this site, next to what it cuts out of the terrain of the dimension */
-export function CarverEditor({ id, json, version, editable, used, data, dataError, terrain, memory, dark, onNewSeed, onChange }: Props) {
+export function CarverEditor({ id, json, version, editable, dimension, usedBy, data, dataError, terrain, memory, dark, onNewSeed, onChange }: Props) {
 	const [seed, setSeed] = useSessionState('carver.seed', BigInt(1))
 	const [highlight, setHighlight] = useSessionState('carver.highlight', true)
 	const [outcome, setOutcome] = useState<Outcome>()
@@ -86,7 +93,7 @@ export function CarverEditor({ id, json, version, editable, used, data, dataErro
 					<span class="gx-dot gx-dot-lg" style={{ background: 'var(--gx-cat-shape)' }} />
 					<div class="gx-side-title">
 						<h2>Carved terrain</h2>
-						<p>What {id} cuts out of {TERRAIN_CHUNKS} by {TERRAIN_CHUNKS} chunks of the dimension, around {placeText(terrain.chunk)}</p>
+						<p>What {id} cuts out of {TERRAIN_CHUNKS} by {TERRAIN_CHUNKS} chunks of {dimension}, around {placeText(terrain.chunk)}</p>
 					</div>
 					<IconButton icon={Ico.dice} label="Carve again, out of the same terrain" tipSide="left" onClick={() => setSeed(randomSeed())} />
 					<IconButton icon={Ico.seed} label="New seed, at another place of the world" tipSide="left" onClick={() => {
@@ -96,7 +103,7 @@ export function CarverEditor({ id, json, version, editable, used, data, dataErro
 					<IconButton icon={Ico.target} label="Reset the view" tipSide="left" onClick={() => viewport.current?.reset()} />
 				</div>
 				<div class="gx-diorama-frame">
-					<Diorama slice={data ? slice : undefined} revision={revision} version={version.id} label={`The terrain of the dimension with what ${id} cut out of it, in 3D`} dark={dark}
+					<Diorama slice={data ? slice : undefined} revision={revision} version={version.id} label={`The terrain of ${dimension} with what ${id} cut out of it, in 3D`} dark={dark}
 						memo={cameraOf(memory, 'carver')} highlight={highlight} loading="Loading world generation…" message={problem} onDone={onDone} apiRef={viewport} />
 				</div>
 				<Section title="View">
@@ -124,9 +131,9 @@ export function CarverEditor({ id, json, version, editable, used, data, dataErro
 					</div>}
 					<p class="gx-muted">
 						The game runs carvers after the terrain is shaped and its blocks are chosen, and before features are placed.
-						{used
-							? ' The dimension uses this carver: it is in the list on the Dimension tab.'
-							: ' A carver only does something once the dimension uses it. Add it to the list on the Dimension tab.'}
+						{usedBy.length > 0
+							? ` ${listed(usedBy)} ${usedBy.length === 1 ? 'uses this carver: it is in its list' : 'use this carver: it is in their lists'} on the Dimension tab.`
+							: ' A carver only does something once a dimension uses it. Add it to the list of a dimension on the Dimension tab.'}
 						{' '}The editor carves by itself, which follows the game closely but not block for block.
 					</p>
 				</Section>

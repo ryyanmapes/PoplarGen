@@ -286,21 +286,21 @@ main.gx {
 	user-select: none;
 }
 
-.gx-dtabs.is-sorting .gx-dtab {
+.gx-dtabs.is-sorting .gx-pack {
 	transition: transform 0.16s ease;
 	pointer-events: none;
 }
 
-.gx-dtabs.is-sorting .gx-dtab.is-dragged {
+.gx-dtabs.is-sorting .gx-pack.is-dragged {
 	z-index: 1;
 	background: var(--gx-surface);
 	color: var(--gx-text);
-	box-shadow: var(--gx-shadow-2, var(--gx-shadow-1));
+	box-shadow: 0 0 0 1px var(--gx-outline), var(--gx-shadow-2, var(--gx-shadow-1));
 	transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.gx-dtabs.is-sorting .gx-dtab {
+	.gx-dtabs.is-sorting .gx-pack {
 		transition: none;
 	}
 }
@@ -455,6 +455,36 @@ main.gx {
 
 .gx-subbar-note a:hover {
 	text-decoration: underline;
+}
+
+/* The dimension of a data pack that is looked at, which stays in sight when the note beside it has no room */
+.gx-subbar-focus {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+	margin-left: auto;
+	color: var(--gx-text-2);
+	font-size: 12.5px;
+	white-space: nowrap;
+}
+
+.gx-subbar-focus > svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--gx-text-3);
+}
+
+.gx-subbar-focus .gx-select {
+	flex: none;
+	width: 200px;
+}
+
+.gx-subbar-focus .gx-select select {
+	height: 30px;
+	font-family: var(--gx-mono, ui-monospace, monospace);
+	font-size: 12px;
 }
 
 .gx-tabs {
@@ -2063,6 +2093,9 @@ main.gx {
 	height: 100%;
 	cursor: grab;
 	touch-action: none;
+	/* Dragging in the view pans it or moves a line, and never selects the labels of the lines */
+	user-select: none;
+	-webkit-user-select: none;
 }
 
 .gx-viewport.is-grabbing {
@@ -4411,4 +4444,482 @@ main.gx {
 	gap: 6px;
 	min-width: 0;
 	overflow-wrap: anywhere;
+}
+
+/* === PoplarGen: the name of the editor, data packs with their dimensions as tabs within tabs === */
+
+.gx-brand {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+	height: 40px;
+	padding: 0 12px 0 8px;
+	border-radius: 20px;
+	color: var(--gx-text);
+	text-decoration: none;
+}
+
+.gx-brand:hover,
+.gx-brand.is-active {
+	background: var(--gx-hover);
+}
+
+.gx-brand[data-tip]::after {
+	left: 0;
+	transform: none;
+}
+
+.gx-brand-icon {
+	flex: none;
+	width: 24px;
+	height: 24px;
+	image-rendering: pixelated;
+}
+
+.gx-brand-name {
+	font-size: 17px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+/* A data pack that is open: a box with its name and version, and inside of it its dimensions that are open */
+.gx-pack {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: none;
+	height: 40px;
+	padding: 0 3px;
+	border-radius: 12px;
+	box-shadow: inset 0 0 0 1px var(--gx-outline-soft);
+	color: var(--gx-text-2);
+	transition: background-color 0.12s, box-shadow 0.12s;
+}
+
+.gx-pack.is-active {
+	background: var(--gx-surface);
+	box-shadow: inset 0 0 0 1px var(--gx-outline), var(--gx-shadow-1);
+	color: var(--gx-text);
+}
+
+.gx-pack-head {
+	display: flex;
+	align-items: center;
+	flex: none;
+	max-width: 240px;
+	height: 34px;
+	border-radius: 9px;
+	transition: background-color 0.12s;
+}
+
+.gx-pack-head:hover {
+	background: var(--gx-hover);
+}
+
+.gx-pack-head.is-current {
+	background: var(--gx-primary-container);
+	color: var(--gx-on-primary-container);
+}
+
+.gx-pack-link {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+	height: 100%;
+	padding: 0 2px 0 9px;
+	border-radius: 9px;
+	color: inherit;
+	font-weight: 600;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.gx-pack-link:focus-visible {
+	outline-offset: -2px;
+}
+
+.gx-pack-link > svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--gx-text-3);
+}
+
+.gx-pack.is-active .gx-pack-link > svg {
+	color: var(--gx-primary);
+}
+
+.gx-pack-head.is-current .gx-pack-link > svg {
+	color: inherit;
+}
+
+.gx-pack-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* The version of the game that a data pack is for */
+.gx-pack-version {
+	flex: none;
+	padding: 1px 6px;
+	border-radius: 6px;
+	background: var(--gx-hover);
+	color: var(--gx-text-2);
+	font-family: var(--gx-mono);
+	font-size: 11px;
+	font-weight: 500;
+	line-height: 16px;
+	letter-spacing: 0;
+	white-space: nowrap;
+}
+
+h2 > .gx-pack-version,
+strong > .gx-pack-version {
+	margin-left: 8px;
+	vertical-align: middle;
+}
+
+.gx-pack-head.is-current .gx-pack-version {
+	background: rgba(127, 127, 127, 0.22);
+	color: inherit;
+}
+
+.gx .gx-pack-head .gx-dtab-close {
+	margin: 0 3px 0 1px;
+}
+
+.gx-pack-dims {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: none;
+	height: 34px;
+	padding-left: 3px;
+	border-left: 1px solid var(--gx-outline-soft);
+}
+
+.gx-pack.is-active .gx-pack-dims {
+	border-left-color: var(--gx-outline);
+}
+
+/* A dimension of a data pack that is open */
+.gx-ptab {
+	display: flex;
+	align-items: center;
+	flex: none;
+	max-width: 200px;
+	height: 30px;
+	border-radius: 8px;
+	color: var(--gx-text-2);
+	transition: background-color 0.12s;
+}
+
+.gx-ptab:hover {
+	background: var(--gx-hover);
+}
+
+.gx-ptab.is-active {
+	background: var(--gx-primary-container);
+	color: var(--gx-on-primary-container);
+}
+
+.gx-ptab-link {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	height: 100%;
+	padding: 0 2px 0 8px;
+	border-radius: 8px;
+	color: inherit;
+	font-size: 13px;
+	font-weight: 500;
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.gx-ptab-link:focus-visible {
+	outline-offset: -2px;
+}
+
+.gx-ptab-link > svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	color: var(--gx-text-3);
+}
+
+.gx-ptab.is-active .gx-ptab-link > svg {
+	color: inherit;
+}
+
+.gx-ptab-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.gx .gx-ptab .gx-dtab-close {
+	width: 20px;
+	height: 20px;
+	margin: 0 3px 0 1px;
+	color: inherit;
+	opacity: 0.7;
+}
+
+.gx .gx-ptab .gx-dtab-close:hover {
+	opacity: 1;
+}
+
+.gx-ptab .gx-dtab-close svg {
+	width: 12px;
+	height: 12px;
+}
+
+.gx-appbar-actions {
+	gap: 4px;
+}
+
+.gx-appbar-actions a.gx-iconbtn {
+	display: grid;
+	place-items: center;
+	color: var(--gx-text-2);
+}
+
+.gx-about-link {
+	padding: 0 14px;
+	text-decoration: none;
+}
+
+.gx-about-link.is-active {
+	background: var(--gx-hover);
+	color: var(--gx-text);
+}
+
+.gx .gx-about-link span {
+	display: inline;
+}
+
+/* The About page */
+.gx-about .gx-home-inner {
+	max-width: 720px;
+}
+
+.gx-about-text {
+	gap: 14px;
+	font-size: 15px;
+	line-height: 24px;
+	color: var(--gx-text);
+}
+
+.gx-about-text a {
+	color: var(--gx-primary);
+	font-weight: 500;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+/* The example data packs on the home tab */
+.gx-example-packs {
+	display: grid;
+	gap: 16px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.gx-example-pack {
+	display: grid;
+	gap: 12px;
+	padding: 14px 16px 16px;
+	border-radius: 16px;
+	box-shadow: 0 0 0 1px var(--gx-outline-soft);
+}
+
+.gx-example-pack-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	margin: -6px -8px;
+	padding: 6px 8px;
+	border-radius: 12px;
+	color: inherit;
+	text-decoration: none;
+}
+
+.gx-example-pack-head:hover {
+	background: var(--gx-hover);
+}
+
+.gx-example-pack .gx-example-grid {
+	grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+	gap: 8px;
+}
+
+.gx-example-pack .gx-example {
+	padding: 10px 12px;
+	border-radius: 10px;
+}
+
+.gx-example-pack .gx-example strong {
+	padding-right: 0;
+	font-size: 14px;
+}
+
+.gx-new-version {
+	flex: 0 0 104px;
+}
+
+/* A list of one kind of thing on a view. The Templates view has two of them below each other. */
+.gx-items {
+	display: grid;
+	gap: 16px;
+	min-width: 0;
+}
+
+.gx-items + .gx-items {
+	margin-top: 16px;
+	padding-top: 28px;
+	border-top: 1px solid var(--gx-outline-soft);
+}
+
+/* An extra file of a data pack: its path with the button that deletes it, and its text below */
+.gx-extra-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+/* On a narrow page the question whether to delete goes below the path */
+.gx-extra-path {
+	flex: 1 1 200px;
+}
+
+.gx-extra-head .gx-dim-confirm {
+	min-height: 36px;
+}
+
+/* On a narrow page a text button is cut down to its icon. The buttons of this question are words alone. */
+.gx-dim-confirm .gx-btn-text span {
+	display: inline;
+}
+
+.gx-extra .gx-textarea {
+	min-height: 72px;
+	tab-size: 4;
+}
+
+.gx-extra-add {
+	display: flex;
+}
+
+/* The one place where things are added to a dimension, with the ways to do so */
+.gx-add-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 16px;
+}
+
+.gx-add .gx-segmented {
+	max-width: 100%;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.gx-add .gx-segmented button {
+	flex: none;
+	white-space: nowrap;
+}
+
+.gx-add-body {
+	display: grid;
+	gap: 12px;
+	min-width: 0;
+}
+
+.gx-add-body .gx-muted svg {
+	display: inline-block;
+	width: 13px;
+	height: 13px;
+	vertical-align: -2px;
+}
+
+/* Something that several dimensions of the data pack show: one thing, not copies */
+.gx-item-linked {
+	padding: 3px 9px 3px 7px;
+	margin-right: 8px;
+	border-radius: 999px;
+	background: var(--gx-primary-container);
+	color: var(--gx-on-primary-container);
+	font-weight: 500;
+	max-width: 46%;
+}
+
+.gx-item-linked span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.gx-itab-linked {
+	display: grid;
+	flex: none;
+	margin-left: -2px;
+	color: var(--gx-primary);
+}
+
+.gx-itab-linked svg {
+	width: 13px;
+	height: 13px;
+}
+
+/* The choice between one dimension and the whole data pack */
+.gx-export-scope {
+	margin: 10px 0 4px;
+}
+
+.gx-export .gx-check-status,
+.gx-export .gx-note {
+	grid-column: 1 / -1;
+}
+
+@media (max-width: 900px) {
+	.gx-brand-name {
+		display: none;
+	}
+
+	.gx-brand {
+		padding: 0 8px;
+	}
+
+	.gx-pack-head {
+		max-width: 170px;
+	}
+
+	.gx-ptab {
+		max-width: 140px;
+	}
+}
+
+/* The last button of the bar is at the edge of the window, so what it says opens towards the middle */
+.gx-appbar-actions > [data-tip]:last-child::after {
+	left: auto;
+	right: 0;
+	transform: none;
+}
+
+/* What an example data pack is, in full */
+.gx-example-pack-head .gx-dim-text > span {
+	white-space: normal;
+	overflow: visible;
 }

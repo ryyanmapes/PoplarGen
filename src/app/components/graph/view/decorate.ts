@@ -297,7 +297,7 @@ const UNDERGROUND = ['ore', 'scattered_ore', 'geode', 'underwater_magma', 'monst
 const UNDERWATER = ['seagrass', 'kelp', 'sea_pickle', 'coral_claw', 'coral_tree', 'coral_mushroom']
 const NETHER = ['huge_fungus', 'nether_forest_vegetation', 'twisting_vines', 'weeping_vines', 'glowstone_blob', 'basalt_columns', 'basalt_pillar', 'delta_feature', 'netherrack_replace_blobs']
 const END = ['end_island', 'end_spike', 'end_platform', 'end_podium', 'end_gateway', 'chorus_plant', 'void_start_platform']
-const CAVE = ['dripstone_cluster', 'large_dripstone', 'pointed_dripstone', 'speleothem', 'speleothem_cluster', 'sculk_patch', 'vegetation_patch', 'waterlogged_vegetation_patch', 'root_system', 'multiface_growth']
+const CAVE = ['dripstone_cluster', 'large_dripstone', 'large_speleothem', 'pointed_dripstone', 'speleothem', 'speleothem_cluster', 'sculk_patch', 'vegetation_patch', 'waterlogged_vegetation_patch', 'root_system', 'multiface_growth']
 
 /** The stage that suits a feature, going by its type alone */
 export function stageFor(feature: unknown): Stage {

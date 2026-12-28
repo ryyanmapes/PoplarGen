@@ -1,31 +1,56 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ItemKind, TabRef } from './dimensions.js'
-import { customTabId, exampleTabId, loadCustom, MAIN, resolveTab, useCustomList } from './dimensions.js'
+import { customTabId, dimensionsOf, exampleTabId, loadPack, MAIN, resolveTab, useCustomList, viewsOf } from './dimensions.js'
 import { fileNameOf, saveFile, saveJson } from './download.js'
 import { Ico } from './icons.jsx'
 import type { ItemSource, Own } from './items.js'
 import { blankItem, copyId, countOwn, fetchVanillaItem, freeItemId, fullId, mainImportId, ownField, planImport, sourceOf } from './items.js'
-import type { GraphVersion } from './presets.js'
-import { isValidId, lacksPieces, loadedPreset, loadPreset, loadPresetPieces } from './presets.js'
 import { JsonImport } from './JsonImport.jsx'
 import { ruleName } from './material/schema.js'
-import { NewTemplates } from './TemplateImport.jsx'
-import { describeTemplate, templateBytes } from './templates.js'
+import type { GraphVersion } from './presets.js'
+import { isValidId, lacksPieces, loadedPreset, loadPreset, loadPresetPieces } from './presets.js'
+import { useSessionState } from './session.js'
 import { SortableList } from './SortableList.jsx'
-import { IconButton, prettyId, Select } from './ui.jsx'
+import { CopyVanilla, TemplateFiles } from './TemplateImport.jsx'
+import { describeTemplate, templateBytes } from './templates.js'
+import { IconButton, prettyId, Segmented, Select } from './ui.jsx'
 
 const BLANK = 'blank'
 const OWN_PREFIX = 'own:'
+/** Before the id of a dimension: its final density or its rule */
+const MAIN_PREFIX = 'main:'
 const VANILLA_PREFIX = 'vanilla:'
 const NONE = ''
+/** Between the tab of an example data pack and one of its dimensions */
+const OF = '|'
 
 /** From how many rows on a list can be searched */
 const FILTER_FROM = 9
 
+/** The final density or the rule of the dimension, which every dimension has and which cannot be deleted */
+export interface MainItem {
+	/** The id of the dimension */
+	dimension: string
+	label: string
+	caption: string
+	/** What it is now, to save it or to start something new from */
+	json: unknown
+}
+
 /** The last part of an id, which is what a copy is named after */
 function nameOf(id: string) {
 	return id.slice(id.indexOf(':') + 1).split('/').pop() ?? ''
+}
+
+/** An id without its namespace, for where there is little room and the whole id is in a tooltip */
+function shortId(id: string) {
+	return id.slice(id.indexOf(':') + 1) || id
+}
+
+/** A few things in a sentence: "a", "a and b", "a, b and c" */
+function listed(items: string[]) {
+	return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
 }
 
 /** The ids that have every word of what was typed in them */
@@ -47,8 +72,9 @@ function Filter({ label, value, shown, total, onChange }: { label: string, value
 export interface ItemsHomeProps {
 	kind: ItemKind
 	version: GraphVersion
-	/** The dimension that is open */
+	/** The data pack that is open */
 	tab: TabRef
+	/** The id of the dimension that is open, whose namespace new things get */
 	dimensionId: string
 	title: string
 	intro: string
@@ -61,26 +87,31 @@ export interface ItemsHomeProps {
 	/** The name that a new one is given when it does not start from anything */
 	base: string
 	icon: ComponentChildren
-	/** The one that every dimension has and that cannot be deleted */
-	main?: { label: string, caption: string }
-	/** The ids of the ones that the dimension has besides that */
+	/** The one that every dimension has and that cannot be deleted. Empty for kinds that have none. */
+	mains: MainItem[]
+	/** The ids of the ones that the dimension shows besides that, in the order of its list */
 	items: string[]
-	/** Whether the dimension is one of your own, which can be changed */
+	/** Whether this is a data pack of your own, which can be changed */
 	editable: boolean
-	/** Whether the dimension is one of the game, which lists what it uses of the game */
+	/** Whether this is a dimension of the game, which lists what it uses of the game */
 	fromGame: boolean
 	/** Set while the things of a dimension of the game are not found yet: 'finding', or why they could not be found */
 	pieces?: string
-	/** Everything with an id that the dimension has, as it is now */
+	/** Everything with an id that the data pack has, as it is now. A dimension shows a part of that. */
 	here: Own
-	/** What the main one is now, to start something new from */
-	mainJson: unknown
+	/** The other dimensions of the data pack that show one of these as well, which makes it linked: one thing in several dimensions */
+	linkedIn: (id: string) => string[]
+	/** What the data pack has of this kind that this dimension does not show, with the dimensions that do */
+	linkable: { id: string, dimensions: string[] }[]
 	/** The ids that the game has, which something new can start from and cannot be called */
 	vanilla: string[]
 	/** The types that the game has for this kind of thing, to tell the files of another kind by */
 	types?: string[]
 	onOpen: (id: string) => void
+	/** Opens the final density or the rule of the dimension */
+	onOpenMain: () => void
 	onCreate: (id: string, json: unknown) => void
+	/** Deletes one, or takes it out of this dimension when another dimension still shows it */
 	onDelete: (id: string) => void
 	/** Gives one another id. Both are whole ids, and the part before the colon is the same. */
 	onRename?: (id: string, to: string) => void
@@ -88,17 +119,19 @@ export interface ItemsHomeProps {
 	onMove?: (from: number, to: number) => void
 	/** Makes a copy of one right after it, and tells the id of the copy */
 	onDuplicate?: (id: string) => string | undefined
-	/** Adds what was planned to bring over from another dimension, and opens the thing with this id */
+	/** Adds what was planned to bring over from another data pack, and opens the thing with this id */
 	onImport: (add: Own, id: string) => void
+	/** Shows a thing of another dimension of the data pack in this one as well */
+	onLink: (id: string) => void
 }
 
 /** The part of an id that stays when it is renamed: its namespace with the colon */
-function prefixOf(id: string) {
+export function prefixOf(id: string) {
 	return id.slice(0, id.indexOf(':') + 1)
 }
 
 /** What a name looks like: the part of an id after the colon */
-const NAME_PATTERN = /^[a-z0-9_.-]+(\/[a-z0-9_.-]+)*$/
+export const NAME_PATTERN = /^[a-z0-9_.-]+(\/[a-z0-9_.-]+)*$/
 
 interface RenameRowProps {
 	id: string
@@ -112,7 +145,7 @@ interface RenameRowProps {
 	onCancel: () => void
 }
 /** A row of the list while its name is typed. The part before the colon cannot be changed. */
-function RenameRow({ id, name, icon, noun, problem, onInput, onSubmit, onCancel }: RenameRowProps) {
+export function RenameRow({ id, name, icon, noun, problem, onInput, onSubmit, onCancel }: RenameRowProps) {
 	const input = useRef<HTMLInputElement>(null)
 	useEffect(() => {
 		input.current?.focus()
@@ -143,70 +176,74 @@ function RenameRow({ id, name, icon, noun, problem, onInput, onSubmit, onCancel 
 		</button>
 	</form>
 }
-/** The home tab of a view: what the dimension has of it, and ways to add more */
+
+/** The list of one kind of thing on the home tab of a view: what the dimension shows of it, and ways to add more */
 export function ItemsHome(props: ItemsHomeProps) {
-	const { kind, title, intro, noun, caption, captionOf, icon, main, items, editable, fromGame, pieces, onOpen, onDelete, onRename, onMove, onDuplicate } = props
+	const { kind, title, intro, noun, caption, captionOf, icon, mains, items, editable, fromGame, pieces, linkedIn, onOpen, onOpenMain, onDelete, onRename, onMove, onDuplicate } = props
 	const [confirming, setConfirming] = useState<string>()
 	const [renaming, setRenaming] = useState<{ id: string, name: string }>()
 	const [query, setQuery] = useState('')
 	const shown = matching(items, id => id, query)
 	const sortable = editable && onMove !== undefined && query.trim() === '' && items.length > 1
 	const field = ownField(kind)
-	// Saves one of them as the file that it is in a data pack. The final density and the rule of the dimension are saved as they are now.
+	// Saves one of them as the file that it is in a data pack
 	const save = async (id: string) => {
 		if (kind === 'template') {
 			const bytes = await templateBytes(props.here.templates[id].hash)
 			if (bytes) saveFile(fileNameOf(id, '.nbt'), new Blob([bytes], { type: 'application/octet-stream' }))
-		} else if (id === MAIN) {
-			saveJson(`${kind === 'density' ? 'final_density' : ruleName(props.version.format).replace(/ /g, '_')}.json`, props.mainJson)
 		} else {
 			saveJson(fileNameOf(id, '.json'), props.here[field][id])
 		}
+	}
+	// The final density and the rule of a dimension are saved as they are now
+	const saveMain = (main: MainItem) => {
+		saveJson(`${kind === 'density' ? 'final_density' : ruleName(props.version.format).replace(/ /g, '_')}.json`, main.json)
 	}
 	const renameProblem = (id: string, typed: string) => {
 		const name = typed.trim()
 		const to = `${prefixOf(id)}${name}`
 		return !NAME_PATTERN.test(name) ? 'A name is in lowercase letters, digits and underscores. A slash puts it in a folder.'
 			: to === id ? undefined
-				: to in props.here[field] ? `This dimension already has a ${noun} ${to}.`
+				: to in props.here[field] ? `This data pack already has a ${noun} ${to}${items.includes(to) ? '' : ', in another dimension'}.`
 					: props.vanilla.includes(to) ? `The game already has a ${noun} ${to}. Yours would replace it for every dimension.`
 						: undefined
 	}
 
-	return <div class="gx-editor gx-page">
-		<div class="gx-page-inner">
-			<div class="gx-items-head">
-				<h2>{title}</h2>
-				<p>{intro}</p>
-				{fromGame && items.length > 0 && <p>
-					These are the {items.length === 1 ? `${noun} of the game that this dimension uses` : `${items.length} ${noun}s of the game that this dimension uses`},
-					{kind === 'template' || kind === 'pool'
-						? ' found by following its structures: from the pool that each starts with, through the jigsaw blocks of every template.'
-						: ' found by following what its noise settings and its biomes refer to.'}
-				</p>}
-			</div>
+	return <section class="gx-items" aria-label={title}>
+		<div class="gx-items-head">
+			<h2>{title}</h2>
+			<p>{intro}</p>
+			{fromGame && items.length > 0 && <p>
+				These are the {items.length === 1 ? `${noun} of the game that this dimension uses` : `${items.length} ${noun}s of the game that this dimension uses`},
+				{kind === 'template' || kind === 'pool'
+					? ' found by following its structures: from the pool that each starts with, through the jigsaw blocks of every template.'
+					: ' found by following what its noise settings and its biomes refer to.'}
+			</p>}
+		</div>
 
-			{items.length >= FILTER_FROM && <Filter label={`Search these ${noun}s`} value={query} shown={shown.length} total={items.length} onChange={setQuery} />}
-			{main || items.length > 0
-				? <SortableList class="gx-item-sort" items={shown} keyOf={id => id} nameOf={id => id} label={`${title} of this dimension`}
-					// A list that is searched shows a part of itself, in which a place means nothing
-					locked={!sortable}
-					onMove={(from, to) => onMove?.(from, to)}
-					lead={main && <li class="gx-sort-row gx-sort-fixed">
-						{sortable && <span class="gx-sort-space" />}
-						<button type="button" class="gx-dim-open gx-item-open" onClick={() => onOpen(MAIN)}>
-							<span class="gx-dim-icon">{Ico.pin}</span>
-							<span class="gx-dim-text">
-								<strong class="gx-item-main">{main.label}</strong>
-								<span>{main.caption}</span>
-							</span>
-						</button>
-						<span class="gx-item-note" title={'Every dimension has one, so it cannot be deleted, renamed or moved'}>{Ico.lock}<span>Always there</span></span>
-						<div class="gx-dim-actions">
-							<IconButton icon={Ico.download} label={`Save the ${main.label.toLowerCase()} as a JSON file`} tipSide="left" onClick={() => save(MAIN)} />
-						</div>
-					</li>}
-					render={id => renaming?.id === id
+		{items.length >= FILTER_FROM && <Filter label={`Search these ${noun}s`} value={query} shown={shown.length} total={items.length} onChange={setQuery} />}
+		{mains.length > 0 || items.length > 0
+			? <SortableList class="gx-item-sort" items={shown} keyOf={id => id} nameOf={id => id} label={`${title} of this dimension`}
+				// A list that is searched shows a part of itself, in which a place means nothing
+				locked={!sortable}
+				onMove={(from, to) => onMove?.(from, to)}
+				lead={mains.length > 0 && mains.map(main => <li key={main.dimension} class="gx-sort-row gx-sort-fixed">
+					{sortable && <span class="gx-sort-space" />}
+					<button type="button" class="gx-dim-open gx-item-open" onClick={onOpenMain}>
+						<span class="gx-dim-icon">{Ico.pin}</span>
+						<span class="gx-dim-text">
+							<strong class="gx-item-main">{main.label}</strong>
+							<span>{main.caption}</span>
+						</span>
+					</button>
+					<span class="gx-item-note" title={'Every dimension has one, so it cannot be deleted, renamed or moved'}>{Ico.lock}<span>Always there</span></span>
+					<div class="gx-dim-actions">
+						<IconButton icon={Ico.download} label={`Save the ${main.label.replace(/^./, first => first.toLowerCase())} as a JSON file`} tipSide="left" onClick={() => saveMain(main)} />
+					</div>
+				</li>)}
+				render={id => {
+					const linked = linkedIn(id)
+					return renaming?.id === id
 						? <RenameRow id={id} name={renaming.name} icon={icon} noun={noun} problem={renameProblem(id, renaming.name)}
 							onInput={name => setRenaming({ id, name })} onCancel={() => setRenaming(undefined)}
 							onSubmit={() => {
@@ -223,14 +260,18 @@ export function ItemsHome(props: ItemsHomeProps) {
 									<span>{captionOf?.(id) ?? caption}</span>
 								</span>
 							</button>
+							{linked.length > 0 && <span class="gx-item-note gx-item-linked"
+								title={`Linked: ${listed(linked)} ${linked.length === 1 ? 'shows' : 'show'} this same ${noun}. It is one ${noun} of the data pack, so changing or renaming it here does that there as well.`}>
+								{Ico.link}<span>Linked with {listed(linked.map(shortId))}</span>
+							</span>}
 							{editable && confirming === id
-								? <div class="gx-dim-confirm" role="group" aria-label={`Delete ${id}?`}>
-									<span>Delete for good?</span>
+								? <div class="gx-dim-confirm" role="group" aria-label={linked.length > 0 ? `Take ${id} out of this dimension?` : `Delete ${id}?`}>
+									<span>{linked.length > 0 ? `Take out of this dimension? It stays in ${listed(linked)}.` : 'Delete for good?'}</span>
 									<button type="button" class="gx-btn gx-btn-danger" onClick={() => {
 										onDelete(id)
 										setConfirming(undefined)
 									}}>
-										<span>Delete</span>
+										<span>{linked.length > 0 ? 'Take out' : 'Delete'}</span>
 									</button>
 									<button type="button" class="gx-btn gx-btn-text" onClick={() => setConfirming(undefined)}>
 										<span>Keep</span>
@@ -238,7 +279,7 @@ export function ItemsHome(props: ItemsHomeProps) {
 								</div>
 								: <div class="gx-dim-actions">
 									<IconButton icon={Ico.download} label={`Save ${id} as a ${kind === 'template' ? 'structure' : 'JSON'} file`} tipSide="left" onClick={() => save(id)} />
-									{editable && onRename && <IconButton icon={Ico.edit} label={`Rename ${id}`} tipSide="left" onClick={() => {
+									{editable && onRename && <IconButton icon={Ico.edit} label={linked.length > 0 ? `Rename ${id}, in every dimension that shows it` : `Rename ${id}`} tipSide="left" onClick={() => {
 										setConfirming(undefined)
 										setRenaming({ id, name: id.slice(prefixOf(id).length) })
 									}} />}
@@ -247,37 +288,62 @@ export function ItemsHome(props: ItemsHomeProps) {
 										// A copy is named right away, since it starts with the name of what it copies
 										if (copy !== undefined) setRenaming({ id: copy, name: copy.slice(prefixOf(copy).length) })
 									}} />}
-									{editable && <IconButton icon={Ico.trash} label={`Delete ${id}`} tipSide="left" onClick={() => setConfirming(id)} />}
+									{editable && <IconButton icon={linked.length > 0 ? Ico.unlink : Ico.trash} label={linked.length > 0 ? `Take ${id} out of this dimension` : `Delete ${id}`} tipSide="left" onClick={() => setConfirming(id)} />}
 								</div>}
-						</>} />
-				: pieces === 'finding' ? <p class="gx-home-empty" role="status">Reading the templates of the structures of this dimension to find its {noun}s…</p>
-					: pieces !== undefined ? <div class="gx-note" role="alert">
-						<strong>The {noun}s of this dimension could not be found</strong>
-						<span>{pieces}</span>
-					</div>
-						: <p class="gx-home-empty">{editable
-							? `This dimension has no ${noun}s of its own yet. It can use the ones of the game, or you can add one below.`
-							: fromGame ? `This dimension uses no ${noun}s of the game.`
-								: `This example has no ${noun}s of its own. It uses the ones of the game.`}</p>}
-			{items.length > 0 && shown.length === 0 && <p class="gx-muted" role="status">No {noun} of this dimension has “{query.trim()}” in its id.</p>}
+						</>
+				}} />
+			: pieces === 'finding' ? <p class="gx-home-empty" role="status">Reading the templates of the structures of this dimension to find its {noun}s…</p>
+				: pieces !== undefined ? <div class="gx-note" role="alert">
+					<strong>The {noun}s of this dimension could not be found</strong>
+					<span>{pieces}</span>
+				</div>
+					: <p class="gx-home-empty">{editable
+						? `This dimension has no ${noun}s of its own yet. It can use the ones of the game, or you can add one below.`
+						: fromGame ? `This dimension uses no ${noun}s of the game.`
+							: `This dimension has no ${noun}s of its own. It uses the ones of the game.`}</p>}
+		{items.length > 0 && shown.length === 0 && <p class="gx-muted" role="status">No {noun} of this dimension has “{query.trim()}” in its id.</p>}
 
-			{editable
-				? <>
-					{kind === 'template'
-						? <NewTemplates version={props.version} dimensionId={props.dimensionId} here={props.here.templates} vanilla={props.vanilla} onCreate={props.onCreate} />
-						: <>
-							<NewItem {...props} />
-							<JsonImport kind={kind} version={props.version} dimensionId={props.dimensionId} noun={noun} here={props.here[field]} vanilla={props.vanilla} types={props.types} onCreate={props.onCreate} />
-						</>}
-					<ImportItems {...props} />
-				</>
-				: <p class="gx-muted">Examples cannot be changed. Make a dimension of your own on the home tab at the top to add {noun}s, or to bring these over.</p>}
+		{editable
+			? <AddItem {...props} />
+			: <p class="gx-muted">Examples cannot be changed. Make a data pack of your own on the home tab at the top to add {noun}s, or to bring these over.</p>}
+	</section>
+}
+
+type Mode = 'new' | 'link' | 'other' | 'file'
+
+/**
+ * The ways to add something to a dimension, in one place: make a new one, link one that another dimension
+ * of the data pack has, bring one over from another data pack, or read one from a file.
+ */
+function AddItem(props: ItemsHomeProps) {
+	const { kind, noun, version, dimensionId, here, vanilla, types, linkable, onCreate } = props
+	// The way that was used last is the one that is shown, on every view
+	const [mode, setMode] = useSessionState<Mode>('add.mode', 'new')
+	const modes: { value: Mode, label: string }[] = [
+		// A template is made in the game, so what is new here is a copy of one of the game
+		{ value: 'new', label: kind === 'template' ? 'From Minecraft' : 'New' },
+		{ value: 'link', label: linkable.length > 0 ? `Link within data pack (${linkable.length})` : 'Link within data pack' },
+		{ value: 'other', label: 'From another data pack' },
+		{ value: 'file', label: 'From file' },
+	]
+	return <section class="gx-card gx-add" aria-label={`Add a ${noun}`}>
+		<div class="gx-add-head">
+			<h3>Add a {noun}</h3>
+			<Segmented label={`How to add a ${noun}`} value={mode} onChange={setMode} options={modes} />
 		</div>
-	</div>
+		{mode === 'new' && (kind === 'template'
+			? <CopyVanilla version={version} dimensionId={dimensionId} here={here.templates} vanilla={vanilla} onCreate={onCreate} />
+			: <NewItem {...props} />)}
+		{mode === 'link' && <LinkItems {...props} />}
+		{mode === 'other' && <ImportItems {...props} />}
+		{mode === 'file' && (kind === 'template'
+			? <TemplateFiles version={version} dimensionId={dimensionId} here={here.templates} vanilla={vanilla} onCreate={onCreate} />
+			: <JsonImport kind={kind} version={version} dimensionId={dimensionId} noun={noun} here={here[ownField(kind)]} vanilla={vanilla} types={types} onCreate={onCreate} />)}
+	</section>
 }
 
 /** Where something new gets its id and what it starts from */
-function NewItem({ kind, version, dimensionId, noun, base: baseName, main, items, here, mainJson, vanilla, onCreate }: ItemsHomeProps) {
+function NewItem({ kind, version, dimensionId, noun, base: baseName, mains, items, here, vanilla, onCreate }: ItemsHomeProps) {
 	const [template, setTemplate] = useState(BLANK)
 	const [typed, setTyped] = useState<string>()
 	const [creating, setCreating] = useState(false)
@@ -286,7 +352,7 @@ function NewItem({ kind, version, dimensionId, noun, base: baseName, main, items
 
 	const options = [
 		{ value: BLANK, label: 'Blank' },
-		...(main ? [{ value: OWN_PREFIX + MAIN, label: main.label, group: 'This dimension' }] : []),
+		...mains.map(main => ({ value: MAIN_PREFIX + main.dimension, label: main.label, group: 'This dimension' })),
 		...items.map(id => ({ value: OWN_PREFIX + id, label: id, group: 'This dimension' })),
 		...[...vanilla].sort().map(id => ({ value: VANILLA_PREFIX + id, label: prettyId(id), group: 'Minecraft' })),
 	]
@@ -299,14 +365,16 @@ function NewItem({ kind, version, dimensionId, noun, base: baseName, main, items
 	const taken = (id: string) => id in here[field] || vanilla.includes(id)
 	const namespace = dimensionId.slice(0, dimensionId.indexOf(':'))
 	const base = chosen.startsWith(VANILLA_PREFIX) ? nameOf(chosen.slice(VANILLA_PREFIX.length))
-		: chosen.startsWith(OWN_PREFIX) && chosen !== OWN_PREFIX + MAIN ? nameOf(chosen.slice(OWN_PREFIX.length))
+		: chosen.startsWith(OWN_PREFIX) ? nameOf(chosen.slice(OWN_PREFIX.length))
 			: baseName
 	const suggested = freeItemId(`${namespace === 'minecraft' ? 'custom' : namespace}:${base}`, taken)
 	const id = (typed ?? suggested).trim()
 	const problem = !isValidId(id) ? `An id is a namespace and a name with a colon in between, in lowercase letters, digits and underscores. For example ${namespace === 'minecraft' ? 'custom' : namespace}:${base}`
-		: id in here[field] ? `This dimension already has a ${noun} ${id}.`
-			: vanilla.includes(id) ? `The game already has a ${noun} ${id}. Yours would replace it for every dimension, so pick another id.`
-				: undefined
+		: items.includes(id) ? `This dimension already has a ${noun} ${id}.`
+			// An id is one file of the data pack, so two dimensions cannot have different things under it
+			: id in here[field] ? `Another dimension of this data pack has a ${noun} ${id}. Choose “Link within data pack” to show that one here as well, or pick another id.`
+				: vanilla.includes(id) ? `The game already has a ${noun} ${id}. Yours would replace it for every dimension, so pick another id.`
+					: undefined
 
 	const create = async () => {
 		if (problem || creating) return
@@ -315,7 +383,7 @@ function NewItem({ kind, version, dimensionId, noun, base: baseName, main, items
 		try {
 			const json = chosen === BLANK ? blankItem(kind, version.format)
 				: chosen.startsWith(VANILLA_PREFIX) ? await fetchVanillaItem(version.id, version.format, kind, chosen.slice(VANILLA_PREFIX.length))
-					: structuredClone(chosen === OWN_PREFIX + MAIN ? mainJson : here[field][chosen.slice(OWN_PREFIX.length)])
+					: structuredClone(chosen.startsWith(MAIN_PREFIX) ? mains.find(main => main.dimension === chosen.slice(MAIN_PREFIX.length))?.json : here[field][chosen.slice(OWN_PREFIX.length)])
 			setTyped(undefined)
 			onCreate(id, json)
 		} catch (e) {
@@ -324,8 +392,7 @@ function NewItem({ kind, version, dimensionId, noun, base: baseName, main, items
 		setCreating(false)
 	}
 
-	return <section class="gx-card" aria-label={`New ${noun}`}>
-		<h3>New {noun}</h3>
+	return <div class="gx-add-body" role="group" aria-label={`New ${noun}`}>
 		<form class="gx-new" onSubmit={e => {
 			e.preventDefault()
 			create()
@@ -352,11 +419,43 @@ function NewItem({ kind, version, dimensionId, noun, base: baseName, main, items
 				: <p class="gx-muted">{chosen === BLANK
 					? `The id is how the ${noun} is referred to, and where its file goes in the data pack.`
 					: `The new ${noun} starts as a copy that you can change. The id is how it is referred to, and where its file goes in the data pack.`}</p>}
-	</section>
+	</div>
 }
 
-/** Brings things over from the other dimensions of the same version */
-function ImportItems({ kind, version, tab, dimensionId, noun, main, here, onImport }: ItemsHomeProps) {
+/** Shows things of the other dimensions of the data pack in this dimension as well, without copying them */
+function LinkItems({ kind, tab, noun, here, linkable, onLink }: ItemsHomeProps) {
+	const [query, setQuery] = useState('')
+	const shown = matching(linkable, row => row.id, query)
+	const alone = dimensionsOf(tab).length < 2
+	return <div class="gx-add-body" role="group" aria-label={`Link ${noun}s of this data pack`}>
+		{linkable.length === 0 && <p class="gx-home-empty">{alone
+			? `This data pack has one dimension, so there is nothing to link yet. Once it has more, a ${noun} of one dimension can be linked into another.`
+			: `The other dimensions of this data pack have no ${noun}s that this one does not show already.`}</p>}
+		{linkable.length >= FILTER_FROM && <Filter label={`Search the ${noun}s of this data pack`} value={query} shown={shown.length} total={linkable.length} onChange={setQuery} />}
+		{linkable.length > 0 && <ul class="gx-import-list">
+			{shown.map(row => <li key={row.id}>
+				<span class="gx-import-text">
+					<strong class="gx-mono">{row.id}</strong>
+					<span class="gx-muted">
+						{kind === 'template' && here.templates[row.id] ? `${describeTemplate(here.templates[row.id])} · ` : ''}
+						{row.dimensions.length > 0 ? `In ${listed(row.dimensions)}` : 'In the data pack, shown by no dimension'}
+					</span>
+				</span>
+				<button type="button" class="gx-btn gx-btn-tonal" onClick={() => onLink(row.id)}>
+					{Ico.link}
+					<span>Link</span>
+				</button>
+			</li>)}
+		</ul>}
+		<p class="gx-muted">
+			A link is not a copy. Both dimensions show the same {noun} under the same id, and it is one file of the data pack: changing, renaming or reordering its contents in one dimension does that in the other as well.
+			What it refers to in the data pack is linked along. Linked {noun}s are marked {Ico.link} in the lists and on their tabs.
+		</p>
+	</div>
+}
+
+/** Brings things over from the examples and the other data packs of the same version, as copies */
+function ImportItems({ kind, version, tab, dimensionId, noun, items, here, onImport }: ItemsHomeProps) {
 	const customs = useCustomList()
 	const [chosen, setChosen] = useState(NONE)
 	const [source, setSource] = useState<{ of: string, value?: ItemSource, error?: string }>({ of: NONE })
@@ -364,33 +463,39 @@ function ImportItems({ kind, version, tab, dimensionId, noun, main, here, onImpo
 	const field = ownField(kind)
 	const namespace = dimensionId.slice(0, dimensionId.indexOf(':'))
 
+	// What every dimension has of this kind without an id: its final density, or its rule
+	const mainName = kind === 'density' ? 'Final density' : kind === 'material' ? ruleName(version.format).replace(/^./, first => first.toUpperCase()) : undefined
+
 	const options = [
-		{ value: NONE, label: 'Choose a dimension…' },
-		...version.presets.map(preset => ({ value: exampleTabId(version, preset), label: preset.label, group: `${preset.group} examples` })),
-		...customs.filter(meta => meta.version === version.id).map(meta => ({ value: customTabId(meta.key), label: meta.id, group: 'Your dimensions' })),
-	].filter(option => option.value !== tab.id)
+		{ value: NONE, label: 'Choose a data pack or an example…' },
+		...version.packs.flatMap(pack => pack.presets.map(preset => ({ value: `${exampleTabId(version, pack)}${OF}${preset.id}`, label: preset.label, group: `${pack.label} examples` }))),
+		...customs.filter(meta => meta.version === version.id && customTabId(meta.key) !== tab.id).map(meta => ({ value: customTabId(meta.key), label: meta.name, group: 'Your data packs' })),
+	]
 	const current = options.some(option => option.value === chosen) ? chosen : NONE
 
 	useEffect(() => {
 		if (current === NONE) return
-		const other = resolveTab(current)
+		const [tabId, presetId] = current.split(OF)
+		const other = resolveTab(tabId)
 		let cancelled = false
 		// Keeping the same state when nothing changed means this never causes another render
 		const done = (next: { of: string, value?: ItemSource, error?: string }) => {
 			if (!cancelled) setSource(prev => prev.of === next.of && prev.value !== undefined && next.error === undefined ? prev : next)
 		}
 		if (other?.kind === 'custom') {
-			const record = loadCustom(other.meta.key)
-			done(record ? { of: current, value: sourceOf(record, version.format) } : { of: current, error: `${other.meta.id} could not be read` })
+			const pack = loadPack(other.meta.key)
+			done(pack ? { of: current, value: sourceOf(pack.name, viewsOf(pack), version.format) } : { of: current, error: `${other.meta.name} could not be read` })
 		} else if (other?.kind === 'example') {
+			const preset = other.pack.presets.find(p => p.id === presetId)
+			if (!preset) return
 			// The template pools and templates of a dimension of the game are found after the rest of it
 			const pieces = kind === 'template' || kind === 'pool'
-			const ready = loadedPreset(version, other.preset)
+			const ready = loadedPreset(version, preset)
 			if (ready && !(pieces && lacksPieces(ready))) {
-				done({ of: current, value: sourceOf(ready, version.format) })
+				done({ of: current, value: sourceOf(preset.label, [ready], version.format) })
 			} else {
-				(pieces ? loadPresetPieces : loadPreset)(version, other.preset).then(
-					data => done({ of: current, value: sourceOf(data, version.format) }),
+				(pieces ? loadPresetPieces : loadPreset)(version, preset).then(
+					data => done({ of: current, value: sourceOf(preset.label, [data], version.format) }),
 					e => done({ of: current, error: e instanceof Error ? e.message : String(e) }))
 			}
 		}
@@ -402,33 +507,32 @@ function ImportItems({ kind, version, tab, dimensionId, noun, main, here, onImpo
 	const loaded = source.of === current ? source : undefined
 	const other = loaded?.value
 	const rows = other ? [
-		...(main ? [{ item: MAIN, label: `${main.label} of ${other.id}`, as: mainImportId(other.id, kind), about: undefined as string | undefined }] : []),
-		// Something of the game comes over as a copy under an id of this dimension, since its own id stays the game's
-		...Object.keys(other.own[field]).map(id => ({ item: id, label: id, as: other.fromGame ? copyId(id, namespace) : id, about: kind === 'template' ? describeTemplate(other.own.templates[id]) : undefined })),
+		...(mainName ? other.mains.map(main => ({ key: MAIN_PREFIX + main.id, item: MAIN, dimension: main.id as string | undefined, label: `${mainName} of ${main.id}`, as: mainImportId(main.id, kind), about: undefined as string | undefined })) : []),
+		// Something of the game comes over as a copy under an id of this data pack, since its own id stays the game's
+		...Object.keys(other.own[field]).map(id => ({ key: OWN_PREFIX + id, item: id, dimension: undefined, label: id, as: other.fromGame ? copyId(id, namespace) : id, about: kind === 'template' ? describeTemplate(other.own.templates[id]) : undefined })),
 	] : []
 	const shown = matching(rows, row => row.label, query)
 
-	return <section class="gx-card" aria-label={`Import ${noun}s`}>
-		<h3>Import from another dimension</h3>
+	return <div class="gx-add-body" role="group" aria-label={`Import ${noun}s from another data pack`}>
 		<label class="gx-new-field gx-import-from">
-			<span>Dimension for Minecraft {version.label}</span>
-			<Select label={`The dimension to bring ${noun}s over from`} value={current} onChange={setChosen} options={options} />
+			<span>Data pack or example for Minecraft {version.label}</span>
+			<Select label={`The data pack or example to bring ${noun}s over from`} value={current} onChange={setChosen} options={options} />
 		</label>
-		{options.length === 1 && <p class="gx-muted">There is no other dimension for Minecraft {version.label} yet.</p>}
+		{options.length === 1 && <p class="gx-muted">There is no other data pack for Minecraft {version.label} yet.</p>}
 		{current !== NONE && !loaded && <p class="gx-muted" role="status">{kind === 'template' || kind === 'pool' ? `Loading… For a dimension of the game, its ${noun}s are found by reading the templates of its structures, which takes a moment the first time.` : 'Loading…'}</p>}
 		{loaded?.error && <p class="gx-field-error" role="alert">{loaded.error}</p>}
-		{other && rows.length === 0 && <p class="gx-muted">{other.id} has no {noun}s of its own.</p>}
-		{other && rows.length >= FILTER_FROM && <Filter label={`Search the ${noun}s of ${other.id}`} value={query} shown={shown.length} total={rows.length} onChange={setQuery} />}
+		{other && rows.length === 0 && <p class="gx-muted">{other.label} has no {noun}s of its own.</p>}
+		{other && rows.length >= FILTER_FROM && <Filter label={`Search the ${noun}s of ${other.label}`} value={query} shown={shown.length} total={rows.length} onChange={setQuery} />}
 		{other && rows.length > 0 && <ul class="gx-import-list">
 			{shown.map(row => {
 				const present = row.item !== MAIN && !other.fromGame && fullId(row.item) in here[field]
-				const plan = present ? undefined : planImport(other, kind, row.item, here, namespace)
+				const plan = present ? undefined : planImport(other, kind, row.item, here, namespace, row.dimension)
 				const extra = plan ? countOwn(plan.add) - 1 : 0
-				return <li key={row.item}>
+				return <li key={row.key}>
 					<span class="gx-import-text">
 						<strong class={row.item === MAIN ? 'gx-item-main' : 'gx-mono'}>{row.label}</strong>
 						<span class="gx-muted">
-							{present ? 'This dimension already has one with this id'
+							{present ? (items.includes(fullId(row.item)) ? 'This dimension already has one with this id' : 'Another dimension of this data pack has one with this id. It can be linked.')
 								: `${row.about ? `${row.about}. ` : ''}${plan!.id !== row.item ? `Becomes ${plan!.id}` : 'Keeps its id'}${extra > 0 ? `, and brings ${extra} thing${extra === 1 ? '' : 's'} that it refers to` : ''}`}
 						</span>
 					</span>
@@ -439,6 +543,6 @@ function ImportItems({ kind, version, tab, dimensionId, noun, main, here, onImpo
 				</li>
 			})}
 		</ul>}
-		<p class="gx-muted">What you import is a copy. Changing it here does not change the dimension that it came from{other?.fromGame ? ', or the game. What a copy refers to stays in the game' : ''}.</p>
-	</section>
+		<p class="gx-muted">What you import is a copy. Changing it here does not change where it came from{other?.fromGame ? ', or the game. What a copy refers to stays in the game' : ''}.</p>
+	</div>
 }

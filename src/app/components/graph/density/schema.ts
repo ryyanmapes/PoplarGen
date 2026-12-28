@@ -4,7 +4,10 @@
  * Types that are not listed here are kept as a "Custom JSON" node so nothing is lost.
  */
 
+import type { VersionId } from '../../../services/index.js'
+import { checkVersion } from '../../../services/index.js'
 import type { GraphFormat } from '../types.js'
+import { UPSCALE_MODES } from './later.js'
 
 export type DField =
 	/** Another density function, shown as a port. Holds a constant when nothing is connected. */
@@ -29,6 +32,10 @@ export interface DType {
 	 * and the axis they are on. The axis is the name of a field, or fixed when there is no choice.
 	 */
 	gradient?: { from: string, to: string, axisField?: string, axis?: 'x' | 'y' | 'z' }
+	/** The version of the game that has this type first. Before it, the type is not offered. */
+	since?: VersionId
+	/** The version of the game that no longer has this type. From it on, the type is not offered. */
+	until?: VersionId
 }
 
 export const CATEGORIES: Record<DCategory, { label: string, color: string }> = {
@@ -168,8 +175,30 @@ const MODERN_TYPES: DType[] = [
 	{ type: 'spline', label: 'Spline', category: 'logic', description: 'A cubic spline', fields: [{ kind: 'json', name: 'spline', def: 0 }] },
 
 	{
-		type: 'interpolated', label: 'Interpolated', category: 'sampling', description: 'Samples per cell and blends in between', keywords: 'smooth cell',
+		type: 'interpolated', label: 'Interpolated', category: 'sampling', description: 'Samples per cell and blends in between', keywords: 'smooth cell', until: '26.4',
 		fields: [input('input'), num('cell_size_xz', 4, { label: 'Cell XZ', int: true }), num('cell_size_y', 8, { label: 'Cell Y', int: true })],
+	},
+	{
+		// What Interpolated became in 26.4: a cell size and a way of filling in for each axis
+		type: 'upscale', label: 'Upscale', category: 'sampling', description: 'Samples once per cell and fills in the blocks in between', keywords: 'interpolated smooth cell interpolate', since: '26.4',
+		fields: [
+			input('input'),
+			num('x.cell_size', 4, { label: 'Cell X', int: true, slider: false, hint: 'How many blocks apart the samples are along X, from 1 to 64' }),
+			{ kind: 'enum', name: 'x.mode', label: 'Mode X', options: UPSCALE_MODES, def: 'interpolate_linear', hint: 'How the blocks between two samples are filled in along X' },
+			num('y.cell_size', 8, { label: 'Cell Y', int: true, slider: false, hint: 'How many blocks apart the samples are along Y, from 1 to 64' }),
+			{ kind: 'enum', name: 'y.mode', label: 'Mode Y', options: UPSCALE_MODES, def: 'interpolate_linear', hint: 'How the blocks between two samples are filled in along Y' },
+			num('z.cell_size', 4, { label: 'Cell Z', int: true, slider: false, hint: 'How many blocks apart the samples are along Z, from 1 to 64' }),
+			{ kind: 'enum', name: 'z.mode', label: 'Mode Z', options: UPSCALE_MODES, def: 'interpolate_linear', hint: 'How the blocks between two samples are filled in along Z' },
+		],
+	},
+	{
+		type: 'domain_warp', label: 'Domain Warp', category: 'sampling', description: 'The input at another place: moved by the offsets, in whole blocks', keywords: 'shift offset move warp distort', since: '26.4',
+		fields: [
+			input('input'),
+			input('offset_x', { label: 'Offset X', optional: true, hint: 'How many blocks along X the input is taken from. What is after the point is dropped.' }),
+			input('offset_y', { label: 'Offset Y', optional: true, hint: 'How many blocks along Y the input is taken from. What is after the point is dropped.' }),
+			input('offset_z', { label: 'Offset Z', optional: true, hint: 'How many blocks along Z the input is taken from. What is after the point is dropped.' }),
+		],
 	},
 	{ type: 'cache', label: 'Cache', category: 'sampling', description: 'Remembers the input to save time', fields: [input('input')] },
 	{ type: 'blend_density', label: 'Blend Density', category: 'sampling', description: 'Blends with terrain from old chunks', fields: [input('input')] },
@@ -298,7 +327,7 @@ const LEGACY_TYPES: DType[] = [
 
 export interface DensitySchema {
 	format: GraphFormat
-	/** The types that can be added from the palette */
+	/** The types that can be added from the palette. Every type is read and shown, also one that the version does not have. */
 	addable: DType[]
 	/** How a type appears as a node. Unknown types are shown as custom JSON. */
 	get(type: string): DType
@@ -308,11 +337,13 @@ export interface DensitySchema {
 	rawExample: unknown
 }
 
-function createSchema(format: GraphFormat, types: DType[], rawExample: unknown, output = OUTPUT_TYPE): DensitySchema {
+function createSchema(format: GraphFormat, types: DType[], rawExample: unknown, output = OUTPUT_TYPE, version?: VersionId): DensitySchema {
 	const byType = new Map<string, DType>([...types, output, RAW_TYPE].map(t => [t.type, t]))
+	// Without a version the types are those of the first version of the format
+	const has = (t: DType) => version === undefined ? t.since === undefined : (t.since === undefined || checkVersion(version, t.since)) && (t.until === undefined || !checkVersion(version, t.until))
 	return {
 		format,
-		addable: [...types, RAW_TYPE],
+		addable: [...types.filter(has), RAW_TYPE],
 		get: type => byType.get(type) ?? RAW_TYPE,
 		has: type => byType.has(type) && type !== 'output' && type !== 'raw' && type !== 'reference',
 		rawExample,
@@ -329,9 +360,22 @@ const NAMED_SCHEMAS: Record<GraphFormat, DensitySchema> = {
 	legacy: createSchema('legacy', LEGACY_TYPES, SCHEMAS.legacy.rawExample, NAMED_OUTPUT_TYPE),
 }
 
-/** The nodes of a version. With `named` the graph is a density function with an id, and not the final density. */
-export function densitySchema(format: GraphFormat, named = false): DensitySchema {
-	return named ? NAMED_SCHEMAS[format] : SCHEMAS[format]
+const VERSION_SCHEMAS = new Map<string, DensitySchema>()
+
+/**
+ * The nodes of a version. With `named` the graph is a density function with an id, and not the final density.
+ * The version only decides which nodes are offered: 26.4 has Upscale and Domain Warp, and no Interpolated.
+ */
+export function densitySchema(format: GraphFormat, named = false, version?: VersionId): DensitySchema {
+	const base = named ? NAMED_SCHEMAS[format] : SCHEMAS[format]
+	if (version === undefined || format !== 'modern') return base
+	const key = `${version} ${named}`
+	let schema = VERSION_SCHEMAS.get(key)
+	if (!schema) {
+		schema = createSchema(format, MODERN_TYPES, base.rawExample, named ? NAMED_OUTPUT_TYPE : OUTPUT_TYPE, version)
+		VERSION_SCHEMAS.set(key, schema)
+	}
+	return schema
 }
 
 export function fieldLabel(field: DField) {

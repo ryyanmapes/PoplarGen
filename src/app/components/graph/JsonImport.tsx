@@ -102,9 +102,9 @@ export function JsonImport({ kind, version, dimensionId, noun, here, vanilla, ty
 		}
 		return { value: json, about: describeJson(kind, json, version.format, types) }
 	}
-	return <FileImport noun={noun} heading="Import from files" extension=".json" choose="Choose JSON files"
+	return <FileImport noun={noun} extension=".json" choose="Choose JSON files"
 		hint={<>or drop them here. These are the <span class="gx-mono">.json</span> files of a data pack for Minecraft {version.label}.</>}
-		help={`A file becomes a ${noun} of this dimension. What it refers to is not brought along: that has to be in the dimension or in the game.`}
+		help={`A file becomes a ${noun} of this data pack. What it refers to is not brought along: that has to be in the data pack or in the game.`}
 		idNote={`The id is how the ${noun} is referred to, and where its file goes in the data pack.`}
 		dimensionId={dimensionId} here={here} vanilla={vanilla} read={read} onImport={onCreate} />
 }

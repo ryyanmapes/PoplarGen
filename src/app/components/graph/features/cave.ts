@@ -188,7 +188,7 @@ function dripstoneHeight(distance: number, radius: number, scale: number, bluntn
 	return j / 0.384 * radius
 }
 
-/** `minecraft:large_dripstone`: a big stalactite and stalagmite that can meet */
+/** `minecraft:large_dripstone`, and since 26.4 `minecraft:large_speleothem`: a big stalactite and stalagmite that can meet */
 export const largeDripstone: FeatureFn = (ctx, config, x, y, z) => {
 	const random = ctx.random
 	const s = speleothemOf(ctx, config)

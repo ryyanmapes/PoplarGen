@@ -155,6 +155,16 @@ function lint(value: unknown, path: Path, modern: boolean, report: (level: Findi
 export function lintFiles(version: GraphVersion, files: PackFile[]): Finding[] {
 	const findings: Finding[] = []
 	for (const file of files) {
+		if (file.text !== undefined) {
+			// An extra file is not known to the editor, but the game reads these two kinds as JSON whatever they are for
+			if (!/\.(json|mcmeta)$/.test(file.path)) continue
+			try {
+				JSON.parse(file.text)
+			} catch (e) {
+				findings.push({ level: 'error', path: file.path, where: '', message: `This extra file is not JSON, which the game reads it as: ${e instanceof Error ? e.message : String(e)}` })
+			}
+			continue
+		}
 		if (file.json === undefined || !file.path.startsWith('data/')) continue
 		lint(file.json, [], version.format === 'modern', (level, path, message) => findings.push({ level, path: file.path, where: whereOf(path), message }))
 	}

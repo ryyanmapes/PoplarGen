@@ -3,6 +3,7 @@ import type * as Legacy from 'deepslate-1.19'
 import type { VersionId } from '../../services/index.js'
 import { checkVersion } from '../../services/index.js'
 import { Deepslate } from '../previews/Deepslate.js'
+import { extendLibrary } from './density/later.js'
 import type { Own } from './items.js'
 import type { Beard } from './structures/beard.js'
 import type { HeightSource, WorldHeights } from './structures/types.js'
@@ -38,18 +39,55 @@ export function formatOf(version: VersionId): GraphFormat {
 
 const envs = new Map<VersionId, Promise<WorldgenEnv>>()
 
+/**
+ * The version since 26.3 whose data of the game is in the registries of the library. Those versions share
+ * one release of the library, and so one set of registries, which holds the data of one of them at a time.
+ */
+let modernData: VersionId | undefined
+/** The versions since 26.3 are loaded one after the other, so that their data is not mixed up */
+let modernQueue: Promise<unknown> = Promise.resolve()
+
+async function loadModern(version: VersionId): Promise<WorldgenEnv> {
+	const d = await import('deepslate')
+	extendLibrary(d)
+	// What the version before left behind goes: the data of the game, and what was registered of a dimension
+	const registries = d.WorldgenRegistries as unknown as Record<string, { builtin?: Map<string, unknown>, clear(): void } | undefined>
+	for (const name of ['NOISE', 'DENSITY_FUNCTION', 'NOISE_SETTINGS', 'MATERIAL_RULE', 'MATERIAL_CONDITION']) {
+		registries[name]?.builtin?.clear()
+		registries[name]?.clear()
+	}
+	for (const other of [...registered.keys()]) {
+		if (formatOf(other) === 'modern') registered.delete(other)
+	}
+	await Deepslate.load(version)
+	return { format: 'modern', version, d, rev: '' }
+}
+
 /** Loads deepslate and fills its registries with the vanilla data of this version */
 export function loadEnv(version: VersionId): Promise<WorldgenEnv> {
+	const modern = formatOf(version) === 'modern'
+	// Coming back to a version after another one used the registries, its data is put there again
+	if (modern && modernData !== version) {
+		for (const other of [...envs.keys()]) {
+			if (formatOf(other) === 'modern') envs.delete(other)
+		}
+		modernData = version
+	}
 	let env = envs.get(version)
 	if (!env) {
-		env = (async (): Promise<WorldgenEnv> => {
-			await Deepslate.load(version)
-			if (formatOf(version) === 'modern') {
-				return { format: 'modern', version, d: await import('deepslate'), rev: '' }
-			}
-			return { format: 'legacy', version, d: await import('deepslate-1.19'), rev: '' }
-		})()
-		env.catch(() => envs.delete(version))
+		if (modern) {
+			env = modernQueue.then(() => loadModern(version))
+			modernQueue = env.catch(() => undefined)
+		} else {
+			env = (async (): Promise<WorldgenEnv> => {
+				await Deepslate.load(version)
+				return { format: 'legacy', version, d: await import('deepslate-1.19'), rev: '' }
+			})()
+		}
+		const loading = env
+		env.catch(() => {
+			if (envs.get(version) === loading) envs.delete(version)
+		})
 		envs.set(version, env)
 	}
 	return env
@@ -331,7 +369,8 @@ function bearded<F extends { compute(context: { x: number, y: number, z: number 
 }
 
 function modernBackend(d: typeof Modern, settingsJson: unknown, seed: bigint, biome: string, beard?: Beard): TerrainBackend {
-	const settings = d.NoiseGeneratorSettings.fromJson(settingsJson)
+	// Since 26.4 noise settings have no default block: the material rule gives every block, and where it gives none the game places stone
+	const settings = d.NoiseGeneratorSettings.fromJson(isObject(settingsJson) && settingsJson.default_block === undefined ? { ...settingsJson, default_block: 'minecraft:stone' } : settingsJson)
 	const { minY, height } = settings.noise
 	const randomState = new d.RandomState(settings, seed)
 	if (beard && !beard.empty) {
