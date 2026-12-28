@@ -20,6 +20,12 @@ export interface StructureData {
 	template(id: string): ParsedTemplate | 'loading' | undefined
 	/** What features refer to, for the pieces of a structure that are a feature and for block tags */
 	features: FeatureData
+	/**
+	 * What structures are made of, as the objects that hold it: the same ones for as long as the structures, the
+	 * pools and the templates are the same, whichever of their files were read since. With it, a structure that
+	 * was put together once is not put together again.
+	 */
+	basis?: readonly unknown[]
 }
 
 /** A structure set of the game: the structures that share their places, of which the game picks one for each place */

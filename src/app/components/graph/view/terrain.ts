@@ -85,7 +85,7 @@ export function useStructurePlan({ version, env, settings, seed, biome, chunk }:
 		try {
 			if (memory.heights?.key !== heightsKey) memory.heights = { key: heightsKey, value: new TerrainHeights(env, JSON.parse(settings), seed, biome) }
 			const heights = memory.heights.value
-			return new StructurePlanner(structures.entries, structureData, single ?? seed, heights.at, heights.world)
+			return new StructurePlanner(structures.entries, structureData, single ?? seed, heights.at, heights.world, heightsKey)
 		} catch (e) {
 			return undefined
 		}

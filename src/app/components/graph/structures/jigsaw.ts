@@ -167,10 +167,28 @@ function shuffledJigsaws(element: PoolElement, x: number, y: number, z: number, 
 	if (element.kind === 'list') return element.elements.length > 0 ? shuffledJigsaws(element.elements[0], x, y, z, turns, random) : []
 	if (element.kind === 'feature') return [{ x, y, z, front: 'down', top: 'south', info: FEATURE_JIGSAW }]
 	if (element.kind !== 'single' || !element.template) return []
-	const jigsaws = jigsawsOf(element.template, turns).map(jig => ({ ...jig, x: jig.x + x, y: jig.y + y, z: jig.z + z }))
+	const turned = jigsawsOf(element.template, turns)
+	const jigsaws = new Array<Jig>(turned.length)
+	// This runs for every piece that is tried, so nothing is copied that stays as it is
+	const moved = x !== 0 || y !== 0 || z !== 0
+	let ranked = false
+	for (let i = 0; i < turned.length; i += 1) {
+		const jig = turned[i]
+		jigsaws[i] = moved ? { x: jig.x + x, y: jig.y + y, z: jig.z + z, front: jig.front, top: jig.top, info: jig.info } : jig
+		if (jig.info.selectionPriority !== turned[0].info.selectionPriority) ranked = true
+	}
 	shuffle(jigsaws, random)
 	// The ones that are to be tried first go first, and the rest keep the order of the shuffle
-	return jigsaws.sort((a, b) => b.info.selectionPriority - a.info.selectionPriority)
+	return ranked ? jigsaws.sort((a, b) => b.info.selectionPriority - a.info.selectionPriority) : jigsaws
+}
+
+/** Takes the random numbers that mixing the jigsaws of a piece takes, for a piece that is not looked at */
+function skipJigsaws(element: PoolElement, random: JavaRandom) {
+	if (element.kind === 'list') {
+		if (element.elements.length > 0) skipJigsaws(element.elements[0], random)
+	} else if (element.kind === 'single' && element.template) {
+		for (let i = element.template.jigsaws.length; i > 1; i -= 1) random.nextInt(i)
+	}
 }
 
 function canAttach(source: Jig, target: Jig) {
@@ -596,8 +614,12 @@ export function assemble(structure: Json, pools: PoolSource, seed: bigint, chunk
 					const again = failed.has(candidate)
 					const candidateRigid = candidate.projection === 'rigid'
 					for (const rotation of shuffle([0, 1, 2, 3], random)) {
+						// The game mixes the jigsaws of a piece before it finds out that the piece failed here before
+						if (again) {
+							skipJigsaws(candidate, random)
+							continue
+						}
 						const theirs = shuffledJigsaws(candidate, 0, 0, 0, rotation, random)
-						if (again) continue
 						const atOrigin = boxOf(candidate, 0, 0, 0, rotation)
 						let expansion = 0
 						if (expansionHack && atOrigin.maxY - atOrigin.minY + 1 <= 16) {

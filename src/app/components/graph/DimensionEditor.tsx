@@ -12,6 +12,7 @@ import { biomeOf } from './presets.js'
 import { useSessionState } from './session.js'
 import { SortableList } from './SortableList.jsx'
 import { placementType, spreadOf } from './structures/placement.js'
+import { MAX_STARTS } from './structures/plan.js'
 import type { StructureData, StructureEntry } from './structures/types.js'
 import { DEFAULT_SPREAD } from './structures/types.js'
 import { TreeEditor } from './TreeEditor.jsx'
@@ -231,7 +232,9 @@ export function DimensionEditor({ version, data, custom, placerIds, carverIds, s
 		if (count === undefined) return ''
 		if (count === 0) return ' · none in these chunks'
 		const blocks = counted?.built[index]
-		return ` · ${count} in these chunks${blocks === undefined ? '' : `, ${blocks.toLocaleString('en')} block${blocks === 1 ? '' : 's'}`}`
+		// So many start around here that only the nearest were put together
+		const nearest = plan?.partial[index] ? `, of the ${MAX_STARTS} that start nearest` : ''
+		return ` · ${count} in these chunks${blocks === undefined ? '' : `, ${blocks.toLocaleString('en')} block${blocks === 1 ? '' : 's'}`}${nearest}`
 	}
 	const structureText = (index: number) => {
 		const id = structuring[index].structure

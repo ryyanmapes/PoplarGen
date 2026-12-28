@@ -27,12 +27,14 @@ export interface StructurePlan {
 	starts: PlannedStart[]
 	/** For every structure of the list how many of it reach into what is shown */
 	counts: number[]
+	/** For every structure of the list whether more of it start around what is shown than were put together, so only the nearest are there */
+	partial: boolean[]
 	/** How the terrain bends around them */
 	beard: Beard
 }
 
 /** A plan without structures */
-export const NO_STRUCTURES: StructurePlan = { starts: [], counts: [], beard: new Beard([], false) }
+export const NO_STRUCTURES: StructurePlan = { starts: [], counts: [], partial: [], beard: new Beard([], false) }
 
 /** The structures that share their places. The game picks one of them for each place. */
 interface PlanSet {
@@ -43,10 +45,35 @@ interface PlanSet {
 	reach: number
 }
 
-/** No more structures of one set than this are put together for one preview */
-const MAX_STARTS = 48
+/** No more structures of one set than this are put together for one preview: the ones that start nearest to it */
+export const MAX_STARTS = 96
 /** How many places are tried at most to find the nearest structure */
 const MAX_TRIES = 60
+
+/** No more structures than this stay put together when the preview moves on */
+const MAX_KEPT = 400
+
+/**
+ * The structures that were put together last. Planners are made again and again, for one whenever a file
+ * of a template was read, and a large structure takes a while to put together. What a structure becomes
+ * follows from what it is made of, the terrain, the seed and the chunk that it starts in, so while those
+ * stay the same it is not put together twice.
+ */
+let kept: { basis: readonly unknown[], terrain: string, seed: bigint, found: Map<string, Assembly | undefined>, notes: Set<string> } | undefined
+
+function keptFor(basis: readonly unknown[], terrain: string, seed: bigint) {
+	if (!kept || kept.terrain !== terrain || kept.seed !== seed || kept.basis.length !== basis.length || kept.basis.some((part, index) => part !== basis[index])) {
+		kept = { basis, terrain, seed, found: new Map(), notes: new Set() }
+	}
+	return kept
+}
+
+/** How many chunks a chunk is away from a square of chunks: nothing for one inside of it */
+function chunksAway(chunkX: number, chunkZ: number, minChunkX: number, minChunkZ: number, maxChunkX: number, maxChunkZ: number): [number, number] {
+	const x = chunkX < minChunkX ? minChunkX - chunkX : chunkX > maxChunkX ? chunkX - maxChunkX : 0
+	const z = chunkZ < minChunkZ ? minChunkZ - chunkZ : chunkZ > maxChunkZ ? chunkZ - maxChunkZ : 0
+	return [x, z]
+}
 
 export class StructurePlanner {
 	/** For every structure of the list why it cannot be shown, when it cannot */
@@ -55,9 +82,12 @@ export class StructurePlanner {
 	private readonly sets: PlanSet[] = []
 	private readonly jsons: (Record<string, unknown> | undefined)[]
 	private readonly assemblies = new Map<string, Assembly | undefined>()
+	private readonly kept: NonNullable<typeof kept> | undefined
 
-	constructor(readonly entries: StructureEntry[], private readonly data: StructureData, private readonly seed: bigint, private readonly heights: HeightSource, private readonly world: WorldHeights) {
+	/** `terrain` says what the heights are those of. With it, what is put together is kept for the planners that come after this one. */
+	constructor(readonly entries: StructureEntry[], private readonly data: StructureData, private readonly seed: bigint, private readonly heights: HeightSource, private readonly world: WorldHeights, terrain?: string) {
 		this.pools = new PoolSource(data)
+		this.kept = terrain !== undefined && data.basis ? keptFor(data.basis, terrain, seed) : undefined
 		this.problems = entries.map(() => undefined)
 		this.jsons = entries.map(() => undefined)
 		const bySet = new Map<string, PlanSet>()
@@ -121,24 +151,36 @@ export class StructurePlanner {
 
 	/** What is missing: pools, templates and processor lists that are named and do not exist */
 	get notes(): string[] {
-		return [...this.pools.notes]
+		return [...new Set([...this.kept?.notes ?? [], ...this.pools.notes])]
 	}
 
 	private assembly(entry: number, chunkX: number, chunkZ: number): Assembly | undefined {
 		const json = this.jsons[entry]
 		if (!json) return undefined
 		const key = `${entry} ${chunkX} ${chunkZ}`
-		if (!this.assemblies.has(key)) {
-			let result: Assembly | undefined
+		if (this.assemblies.has(key)) return this.assemblies.get(key)
+		// The same structure of the same chunk, put together by a planner before this one
+		const keptKey = `${this.entries[entry].structure} ${chunkX} ${chunkZ}`
+		const { kept } = this
+		let result: Assembly | undefined
+		if (kept?.found.has(keptKey)) {
+			result = kept.found.get(keptKey)
+		} else {
 			try {
 				result = assemble(json, this.pools, this.seed, chunkX, chunkZ, this.heights, this.world)
 			} catch (e) {
 				// JSON that cannot be read gives no structure
 				this.pools.notes.add(`a structure could not be put together: ${e instanceof Error ? e.message : String(e)}`)
 			}
-			this.assemblies.set(key, result)
+			// What was put together while a file was still being read is a guess, which is not kept
+			if (kept && !this.pools.loading) {
+				if (kept.found.size >= MAX_KEPT) kept.found.clear()
+				kept.found.set(keptKey, result)
+				for (const note of this.pools.notes) kept.notes.add(note)
+			}
 		}
-		return this.assemblies.get(key)
+		this.assemblies.set(key, result)
+		return result
 	}
 
 	/** The structure of a set that starts in a chunk where the placement of the set lets one start */
@@ -176,13 +218,28 @@ export class StructurePlanner {
 	around(minChunkX: number, minChunkZ: number, maxChunkX: number, maxChunkZ: number): StructurePlan {
 		const starts: PlannedStart[] = []
 		const counts = this.entries.map(() => 0)
+		const partial = this.entries.map(() => false)
 		const minX = minChunkX * 16
 		const minZ = minChunkZ * 16
 		const maxX = maxChunkX * 16 + 15
 		const maxZ = maxChunkZ * 16 + 15
 		for (const set of this.sets) {
 			const { reach } = set
-			for (const [chunkX, chunkZ] of startsIn(this.seed, set.spread, minChunkX - reach, minChunkZ - reach, maxChunkX + reach, maxChunkZ + reach, MAX_STARTS)) {
+			// The nearest first: when a set starts in more chunks than are put together, the ones that are left out are the ones far away
+			const near = startsIn(this.seed, set.spread, minChunkX - reach, minChunkZ - reach, maxChunkX + reach, maxChunkZ + reach).map(([chunkX, chunkZ]) => {
+				const [x, z] = chunksAway(chunkX, chunkZ, minChunkX, minChunkZ, maxChunkX, maxChunkZ)
+				return { chunkX, chunkZ, ring: Math.max(x, z), far: x * x + z * z }
+			}).sort((a, b) => a.ring - b.ring || a.far - b.far)
+			if (near.length > MAX_STARTS) {
+				near.length = MAX_STARTS
+				for (const member of set.members) {
+					if (member.entry !== undefined) partial[member.entry] = true
+				}
+			}
+			for (const { chunkX, chunkZ } of near) {
+				// The first structure asked for the files of every template that it can get to. While those are
+				// being read, what is put together is a guess that is thrown away, so no more of it is made.
+				if (this.pools.loading) break
 				const start = this.startAt(set, chunkX, chunkZ)
 				if (!start) continue
 				const { box } = start.assembly
@@ -193,14 +250,14 @@ export class StructurePlanner {
 				if (box.maxX >= minX && box.minX <= maxX && box.maxZ >= minZ && box.minZ <= maxZ) counts[start.entry] += 1
 			}
 		}
-		return { starts, counts, beard: new Beard(starts.map(start => start.assembly), this.data.format === 'legacy') }
+		return { starts, counts, partial, beard: new Beard(starts.map(start => start.assembly), this.data.format === 'legacy') }
 	}
 
 	/** The first structure of the list alone, starting in a chunk whatever its placement says. This is for looking at one structure. */
 	single(chunkX: number, chunkZ: number): StructurePlan {
 		const assembly = this.assembly(0, chunkX, chunkZ)
 		const starts = assembly ? [{ entry: 0, chunkX, chunkZ, assembly }] : []
-		return { starts, counts: this.entries.map((_, index) => index === 0 ? starts.length : 0), beard: new Beard(starts.map(start => start.assembly), this.data.format === 'legacy') }
+		return { starts, counts: this.entries.map((_, index) => index === 0 ? starts.length : 0), partial: this.entries.map(() => false), beard: new Beard(starts.map(start => start.assembly), this.data.format === 'legacy') }
 	}
 
 	/**

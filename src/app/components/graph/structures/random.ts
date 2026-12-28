@@ -5,34 +5,53 @@
  */
 
 const MULTIPLIER = BigInt('0x5DEECE66D')
-const INCREMENT = BigInt(11)
 const MASK = (BigInt(1) << BigInt(48)) - BigInt(1)
 const TWO_31 = 2147483648
+const TWO_24 = 16777216
+/** The low and the high half of the multiplier, 24 bits each */
+const MULTIPLIER_LOW = 0xECE66D
+const MULTIPLIER_HIGH = 0x5DE
+const INCREMENT = 11
+const LOW_24 = BigInt(0xFFFFFF)
 
-/** `java.util.Random`, which the game calls LegacyRandomSource */
+/**
+ * `java.util.Random`, which the game calls LegacyRandomSource. Its 48 bits are kept as two halves of
+ * 24 bits, so a step is done with plain numbers: putting a structure together takes millions of steps.
+ */
 export class JavaRandom {
-	private seed = BigInt(0)
+	private high = 0
+	private low = 0
 
 	constructor(seed: bigint = BigInt(0)) {
 		this.setSeed(seed)
 	}
 
 	setSeed(seed: bigint) {
-		this.seed = (seed ^ MULTIPLIER) & MASK
+		const scrambled = (seed ^ MULTIPLIER) & MASK
+		this.high = Number(scrambled >> BigInt(24))
+		this.low = Number(scrambled & LOW_24)
 	}
 
 	/** The next number of so many bits, as a signed 32 bit number */
 	next(bits: number): number {
-		this.seed = (this.seed * MULTIPLIER + INCREMENT) & MASK
-		return Number(BigInt.asIntN(32, this.seed >> BigInt(48 - bits)))
+		// Every product here stays below 2^53, so none of them loses a bit
+		const low = this.low * MULTIPLIER_LOW + INCREMENT
+		const carry = Math.floor(low / TWO_24)
+		const sum = this.high * MULTIPLIER_LOW + this.low * MULTIPLIER_HIGH + carry
+		const high = sum - Math.floor(sum / TWO_24) * TWO_24
+		this.low = low - carry * TWO_24
+		this.high = high
+		// The highest bits of the 48
+		if (bits <= 24) return high >>> (24 - bits)
+		return (high * 2 ** (bits - 24) + (this.low >>> (48 - bits))) | 0
 	}
 
 	/** 0 <= n < bound */
 	nextInt(bound: number): number {
 		if (!(bound > 0)) return 0
 		if ((bound & -bound) === bound) {
-			// A power of two takes the high bits
-			return Number((BigInt(bound) * BigInt(this.next(31))) >> BigInt(31))
+			// A power of two takes the high bits: the game multiplies and shifts by 31, which leaves these
+			return this.next(31) >>> Math.clz32(bound)
 		}
 		for (;;) {
 			const bits = this.next(31)

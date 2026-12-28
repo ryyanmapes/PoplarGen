@@ -105,11 +105,12 @@ export function structureBiomes(structure: unknown, game: Pick<VanillaStructures
  * A dimension of the game has nothing of its own. `features` is what its features refer to, and `template`
  * gives the structure files.
  */
-export function structureDataOf(version: GraphVersion, game: VanillaStructures, own: Pick<Own, 'structures' | 'pools'>, features: FeatureData, template: StructureData['template']): StructureData {
+export function structureDataOf(version: GraphVersion, game: VanillaStructures, own: Pick<Own, 'structures' | 'pools' | 'templates'>, features: FeatureData, template: StructureData['template']): StructureData {
 	return {
 		format: version.format,
 		features,
 		template,
+		basis: [version.id, game, own.structures, own.pools, own.templates],
 		structure: id => own.structures[fullId(id)] ?? game.structures.get(fullId(id)),
 		isOwn: id => fullId(id) in own.structures,
 		pool: id => own.pools[fullId(id)] ?? game.pools.get(fullId(id)),
