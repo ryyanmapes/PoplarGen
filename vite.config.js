@@ -40,6 +40,11 @@ export default defineConfig({
 					title: `${English[`title.${id}`] ?? ''} - ${getVersions()}`,
 					template,
 				})),
+				...['graph', 'graph/about', 'graph/pack', 'graph/dimension', 'graph/noise', 'graph/densities', 'graph/material-rules', 'graph/carvers', 'graph/templates', 'graph/pools', 'graph/features', 'graph/placers', 'graph/structures', 'graph/view', 'graph/export', 'graph/final-density', 'graph/material-rule'].map(id => html({
+					fileName: `${id}/index.html`,
+					title: English['title.graph'],
+					template: graphTemplate,
+				})),
 				...config.generators.map(m => html({
 					fileName: `${m.url}/index.html`,
 					title: `${English[m.id] ?? ''} Generator${m.category === true ? 's' : ''} - ${getVersions(m)}`,
@@ -89,4 +94,16 @@ function getVersions(m) {
 function template({ files, title }) {
 	const source = files.html.find(f => f.fileName === 'index.html').source
 	return source.replace(/<title>.*<\/title>/, `<title>${title}</title>`)
+}
+
+// The sapling that PoplarGen shows next to its name (SAPLING_URL in src/app/pages/Graph.tsx), which its pages have on the tab of the browser
+const SAPLING_URL = 'https://raw.githubusercontent.com/misode/mcmeta/26.3-assets/assets/minecraft/textures/block/poplar_sapling.png'
+
+function graphTemplate(options) {
+	const source = template(options)
+	const icon = /<link rel="icon"[^>]*>/
+	if (!icon.test(source)) {
+		throw new Error('index.html has no <link rel="icon"> to give the PoplarGen pages their own picture')
+	}
+	return source.replace(icon, `<link rel="icon" href="${SAPLING_URL}" type="image/png">`)
 }

@@ -12,7 +12,9 @@ import { Identifier as Identifier1204, ItemStack as ItemStack1204 } from 'deepsl
 import { Identifier, ItemStack } from 'deepslate/core'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
+import type { ComponentChildren } from 'preact'
+import { createContext } from 'preact'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'preact/hooks'
 import config from '../../Config.js'
 import { useLocale } from '../../contexts/Locale.jsx'
 import { useVersion } from '../../contexts/Version.jsx'
@@ -23,13 +25,32 @@ import { Btn } from '../Btn.jsx'
 import { ItemDisplay } from '../ItemDisplay.jsx'
 import { ItemDisplay1204 } from '../ItemDisplay1204.jsx'
 import { Octicon } from '../Octicon.jsx'
-import { formatIdentifier, getCategory, getChange, getDefault, getItemType, isDefaultCollapsedType, isFixedList, isInlineTuple, isListOrArray, isNumericType, isSelectRegistry, quickEqualTypes, simplifyType } from './McdocHelpers.js'
+import { formatIdentifier, getCategory, getChange, getDefault, getItemType, jsonFromNode, nodeFromJson, isDefaultCollapsedType, isFixedList, isInlineTuple, isListOrArray, isNumericType, isSelectRegistry, quickEqualTypes, simplifyType } from './McdocHelpers.js'
 
 export interface McdocContext extends core.CheckerContext {
 	makeEdit: MakeEdit
 }
 
 type MakeEdit = (edit: (range: core.Range) => JsonNode | undefined) => void
+
+/**
+ * What a page that shows the form inside of something else can change about it.
+ * The generator pages change nothing.
+ */
+export interface McdocEmbed {
+	/** The ids that exist for a registry. A field for that registry is then a dropdown of these, in this order. */
+	options?: (registry: string) => string[] | undefined
+	/** Leaves out the links to the generator of what a field refers to */
+	noLinks?: boolean
+	/** What is drawn in front of an id, instead of the picture of the item or block. Nothing leaves it out. */
+	preview?: (registry: string, id: string, tags: string | undefined) => ComponentChildren
+	/** What is shown when the pointer rests on a field with an id, for example what a tag contains */
+	hint?: (registry: string, value: string, tags: string | undefined) => string | undefined
+	/** Fields at the top of the form that are left out, because they are edited somewhere else */
+	hideRootFields?: string[]
+}
+
+export const McdocEmbedContext = createContext<McdocEmbed>({})
 
 interface Props<Type extends SimplifiedMcdocType = SimplifiedMcdocType> {
 	type: Type
@@ -40,9 +61,10 @@ interface Props<Type extends SimplifiedMcdocType = SimplifiedMcdocType> {
 }
 export function McdocRoot({ type, node, ctx } : Props) {
 	const { locale } = useLocale()
+	const embed = useContext(McdocEmbedContext)
 
 	if (type.kind === 'struct' && type.fields.length > 0 && JsonObjectNode.is(node)) {
-		return <StructBody type={type} node={node} ctx={ctx} />
+		return <StructBody type={type} node={node} ctx={ctx} hidden={embed.hideRootFields} />
 	}
 
 	return <>
@@ -78,7 +100,7 @@ function Head({ type, optional, excludeStrings, node, ctx }: Props) {
 		if (isFixedList(type)) {
 			return <TupleHead type={{ kind: 'tuple', items: [...Array(type.lengthRange.min)].map(() => getItemType(type)), attributes: type.attributes }} optional={optional} node={node} ctx={ctx} />
 		}
-		return <ListHead type={type} node={node} ctx={ctx} />
+		return <ListHead type={type} optional={optional} node={node} ctx={ctx} />
 	}
 	if (type.kind === 'tuple') {
 		return <TupleHead type={type} optional={optional} node={node} ctx={ctx} />
@@ -97,8 +119,12 @@ function Body({ type, optional, node, ctx }: Props<SimplifiedMcdocType>) {
 		return <UnionBody type={type} optional={optional} node={node} ctx={ctx} />
 	}
 	if (type.kind === 'struct') {
-		if (!JsonObjectNode.is(node) || type.fields.length === 0) {
+		if (!JsonObjectNode.is(node)) {
 			return <></>
+		}
+		if (type.fields.length === 0) {
+			// The format names no fields for this, such as the data of a block that a rule adds to. It is still there, and can be changed as JSON.
+			return <RawJson node={node} ctx={ctx} />
 		}
 		return <div class="node-body">
 			<StructBody type={type} node={node} ctx={ctx} />
@@ -138,11 +164,60 @@ function Body({ type, optional, node, ctx }: Props<SimplifiedMcdocType>) {
 	return <></>
 }
 
+/** A value that the form has no fields for, as JSON that can be typed. What is typed is kept when the field is left, if it is an object. */
+function RawJson({ node, ctx }: { node: JsonObjectNode, ctx: McdocContext }) {
+	const text = useMemo(() => JSON.stringify(jsonFromNode(node), null, 2), [node])
+	const [draft, setDraft] = useState(text)
+	const [problem, setProblem] = useState<string>()
+	useEffect(() => {
+		setDraft(text)
+		setProblem(undefined)
+	}, [text])
+
+	const onCommit = useCallback(() => {
+		if (draft === text) {
+			setProblem(undefined)
+			return
+		}
+		let value: unknown
+		try {
+			value = JSON.parse(draft)
+		} catch (e) {
+			setProblem(`This is not JSON, so it is not kept: ${e instanceof Error ? e.message : String(e)}`)
+			return
+		}
+		if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+			setProblem('This has to be an object, in braces, so it is not kept.')
+			return
+		}
+		setProblem(undefined)
+		ctx.makeEdit(range => nodeFromJson(value, range))
+	}, [draft, text, ctx])
+
+	return <div class="node-body node-raw">
+		<textarea aria-label="The value as JSON" spellcheck={false} rows={Math.min(16, Math.max(2, draft.split('\n').length))} value={draft}
+			onInput={e => setDraft((e.target as HTMLTextAreaElement).value)} onBlur={onCommit} />
+		{problem !== undefined && <p class="node-raw-error" role="alert">{problem}</p>}
+	</div>
+}
+
 const SPECIAL_UNSET = '__unset__'
+
+/** The registry that a text is an id of, when it is one */
+/** The registry that a text is an id of, when its type says that it is one */
+export function idRegistryOf(type: SimplifiedMcdocType): string | undefined {
+	const idAttribute = type.attributes?.find(a => a.name === 'id')?.value
+	return idAttribute?.kind === 'literal' && idAttribute.value.kind === 'string'
+		? idAttribute.value.value
+		: idAttribute?.kind === 'tree' && idAttribute.values.registry?.kind === 'literal' && idAttribute.values.registry.value.kind === 'string'
+			? idAttribute.values.registry.value.value
+			: undefined
+}
 
 function StringHead({ type, optional, excludeStrings, node, ctx }: Props<StringType>) {
 	const { locale } = useLocale()
 	const { version } = useVersion()
+	const embed = useContext(McdocEmbedContext)
 
 	const nodeValue = (JsonStringNode.is(node) ? node.value : undefined)?.replaceAll('\n', '\\n')
 	const [value, setValue] = useState(nodeValue)
@@ -152,15 +227,13 @@ function StringHead({ type, optional, excludeStrings, node, ctx }: Props<StringT
 	}, [nodeValue])
 
 	const idAttribute = type.attributes?.find(a => a.name === 'id')?.value
-	const idRegistry = idAttribute?.kind === 'literal' && idAttribute.value.kind === 'string'
-		? idAttribute.value.value
-		: idAttribute?.kind === 'tree' && idAttribute.values.registry?.kind === 'literal' && idAttribute.values.registry.value.kind === 'string'
-			? idAttribute.values.registry.value.value
-			: undefined
+	const idRegistry = idRegistryOf(type)
 	const idTags = idAttribute?.kind === 'tree' && idAttribute.values.tags?.kind === 'literal' && idAttribute.values.tags.value.kind === 'string'
 		? idAttribute.values.tags.value.value
 		: undefined
-	const isSelect = idRegistry && isSelectRegistry(idRegistry, version)
+	// The ids that the page allows for this registry, which makes the field a dropdown of them
+	const choices = idRegistry ? embed.options?.(idRegistry) : undefined
+	const isSelect = choices !== undefined || (idRegistry && isSelectRegistry(idRegistry, version))
 
 	const onChangeValue = useCallback((newValue: string) => {
 		newValue = newValue.replaceAll('\\n', '\n')
@@ -194,6 +267,8 @@ function StringHead({ type, optional, excludeStrings, node, ctx }: Props<StringT
 	}, [type, excludeStrings, node, ctx])
 
 	const datalistId = `mcdoc_completions_${hexId()}`
+	// An id without a namespace is one of the game
+	const chosen = choices !== undefined && value !== undefined && !value.includes(':') ? `minecraft:${value}` : value
 
 	const gen = idRegistry ? config.generators.find(gen => gen.id === idRegistry) : undefined
 
@@ -206,19 +281,28 @@ function StringHead({ type, optional, excludeStrings, node, ctx }: Props<StringT
 	}, [onChangeValue])
 
 	return <>
-		{((idRegistry === 'item' || idRegistry === 'block') && idTags !== 'implicit' && value && !value.startsWith('#')) && <ItemIdPreview id={value}/>}
-		{isSelect ? <>
+		{idRegistry && embed.preview
+			? embed.preview(idRegistry, value ?? '', idTags)
+			: ((idRegistry === 'item' || idRegistry === 'block') && idTags !== 'implicit' && value && !value.startsWith('#')) && <ItemIdPreview id={value}/>}
+		{isSelect ? (choices !== undefined ? <>
+			<select class="long-input" value={value === undefined ? SPECIAL_UNSET : chosen} title={chosen} onInput={(e) => onChangeValue((e.target as HTMLInputElement).value)}>
+				{(value === undefined || optional) && <option value={SPECIAL_UNSET}>{locale('unset')}</option>}
+				{(chosen !== undefined && !choices.includes(chosen)) && <option value={chosen}>{chosen} (not found)</option>}
+				{choices.map(choice => <option value={choice}>{choice.replace(/^minecraft:/, '')}</option>)}
+			</select>
+		</> : <>
 			<select value={value === undefined ? SPECIAL_UNSET : value} onInput={(e) => onChangeValue((e.target as HTMLInputElement).value)}>
 				{(value === undefined || optional) && <option value={SPECIAL_UNSET}>{locale('unset')}</option>}
 				{(value !== undefined && !completions.map(c => c.value).includes(value)) && <option value={value}>{value}</option>}
 				{completions.map(c => <option value={c.value}>{formatIdentifier(c.value)}</option>)}
 			</select>
-		</> : <>
+		</>) : <>
 			{completions.length > 0 && <datalist id={datalistId}>
 				{completions.map(c => <option>{c.value}</option>)}
 			</datalist>}
-			<input class={colorKind === 'hex_rgb' ? 'short-input' : idRegistry ? 'long-input' : ''} value={value ?? ''} onInput={(e) => setValue((e.target as HTMLInputElement).value)} onBlur={onCommitValue} onSubmit={onCommitValue} onKeyDown={(e) => {if (e.key === 'Enter') onCommitValue()}} list={completions.length > 0 ? datalistId : undefined} />
-			{value && gen && <a href={`/${gen.url}/?preset=${value?.replace(/^minecraft:/, '')}`} class="tooltipped tip-se" aria-label={locale('follow_reference')}>
+			<input class={colorKind === 'hex_rgb' ? 'short-input' : idRegistry ? 'long-input' : ''} value={value ?? ''} onInput={(e) => setValue((e.target as HTMLInputElement).value)} onBlur={onCommitValue} onSubmit={onCommitValue} onKeyDown={(e) => {if (e.key === 'Enter') onCommitValue()}} list={completions.length > 0 ? datalistId : undefined}
+				title={idRegistry ? embed.hint?.(idRegistry, value ?? '', idTags) : undefined} />
+			{value && gen && !embed.noLinks && <a href={`/${gen.url}/?preset=${value?.replace(/^minecraft:/, '')}`} class="tooltipped tip-se" aria-label={locale('follow_reference')}>
 				{Octicon.link_external}
 			</a>}
 		</>}
@@ -510,16 +594,9 @@ function StructHead({ type: outerType, optional, node, ctx }: Props<SimplifiedSt
 	</>
 }
 
-function StructBody({ type: outerType, node, ctx }: Props<SimplifiedStructType>) {
-	if (!JsonObjectNode.is(node)) {
-		return <></>
-	}
-
-	const { expand, collapse, isToggled } = useToggles()
-
-	const type = node.typeDef?.kind === 'struct' ? node.typeDef : outerType
+function structFields(type: SimplifiedStructType, ctx: core.CheckerContext) {
 	// For some reason spyglass can include fields that haven't been filtered out in node.typeDef
-	const fields = type.fields.filter(field => {
+	return type.fields.filter(field => {
 		let keep = true
 		handleAttributes(field.attributes, ctx, (handler, config) => {
 			if (!keep || !handler.filterElement) {
@@ -531,13 +608,45 @@ function StructBody({ type: outerType, node, ctx }: Props<SimplifiedStructType>)
 		})
 		return keep
 	})
+}
+
+/**
+ * The keys that the type of a checked object has a field for, and whether it takes other keys as well.
+ * A key that is neither is shown as an unknown key. Undefined when the object has no type of its own.
+ */
+export function knownKeys(node: JsonObjectNode, ctx: core.CheckerContext): { keys: Set<string>, open: boolean } | undefined {
+	if (node.typeDef?.kind !== 'struct') {
+		return undefined
+	}
+	const keys = new Set<string>()
+	let dynamic: SimplifiedStructTypePairField | undefined
+	for (const field of structFields(node.typeDef, ctx)) {
+		if (field.key.kind === 'literal') {
+			keys.add(field.key.value.value.toString())
+		} else {
+			dynamic ??= field
+		}
+	}
+	return { keys, open: dynamic !== undefined && !(dynamic.key.kind === 'any' && dynamic.type.kind === 'any') }
+}
+
+function StructBody({ type: outerType, node, ctx, hidden }: Props<SimplifiedStructType> & { hidden?: string[] }) {
+	if (!JsonObjectNode.is(node)) {
+		return <></>
+	}
+
+	const { expand, collapse, isToggled } = useToggles()
+
+	const type = node.typeDef?.kind === 'struct' ? node.typeDef : outerType
+	const fields = structFields(type, ctx)
+	// A key that several fields have is shown once, as the last of them
 	const staticFieldsMap: Record<string, SimplifiedStructTypePairField> = {}
 	const dynamicFields: SimplifiedStructTypePairField[] = []
 	for (const field of fields) {
-		if (field.key.kind === 'literal') {
-			staticFieldsMap[`${field.key.value.value}`] = field
-		} else {
+		if (field.key.kind !== 'literal') {
 			dynamicFields.push(field)
+		} else if (!hidden?.includes(field.key.value.value.toString())) {
+			staticFieldsMap[`${field.key.value.value}`] = field
 		}
 	}
 	const staticFields = Object.values(staticFieldsMap)
@@ -566,7 +675,7 @@ function StructBody({ type: outerType, node, ctx }: Props<SimplifiedStructType>)
 		})}
 		{node.children.map((pair, index) => {
 			const key = pair.key?.value
-			if (staticChilds.includes(pair) || !key) {
+			if (staticChilds.includes(pair) || !key || hidden?.includes(key)) {
 				return <></>
 			}
 			if (pair.value && core.Range.length(pair.value.range) === 0) {
@@ -820,10 +929,19 @@ function UnknownField({ pair, index, fieldKey, node, ctx }: UnknownFieldProps) {
 	</div>
 }
 
-function ListHead({ type, node, ctx }: Props<ListType | PrimitiveArrayType>) {
+function ListHead({ type, optional, node, ctx }: Props<ListType | PrimitiveArrayType>) {
 	const { locale } = useLocale()
 
 	const canAdd = (type.lengthRange?.max ?? Infinity) > (node?.children?.length ?? 0)
+	// An optional list that is there but empty looks like one that is left out, and is not the same:
+	// the game can refuse an empty list where it accepts none at all. So it can be taken away.
+	const isEmptyList = optional && JsonArrayNode.is(node) && node.children.length === 0
+
+	const onRemove = useCallback(() => {
+		ctx.makeEdit(() => {
+			return undefined
+		})
+	}, [ctx])
 
 	const onAddTop = useCallback(() => {
 		if (canAdd) {
@@ -853,9 +971,14 @@ function ListHead({ type, node, ctx }: Props<ListType | PrimitiveArrayType>) {
 		}
 	}, [type, node, ctx, canAdd])
 
-	return <button class="add tooltipped tip-se" aria-label={locale('add_top')} onClick={() => onAddTop()} disabled={!canAdd}>
-		{Octicon.plus_circle}
-	</button>
+	return <>
+		{isEmptyList && <button class="remove tooltipped tip-se" aria-label={locale('remove')} onClick={onRemove}>
+			{Octicon.trashcan}
+		</button>}
+		<button class="add tooltipped tip-se" aria-label={locale('add_top')} onClick={() => onAddTop()} disabled={!canAdd}>
+			{Octicon.plus_circle}
+		</button>
+	</>
 }
 
 function ListBody({ type: outerType, optional, node, ctx }: Props<ListType | PrimitiveArrayType>) {
@@ -904,8 +1027,9 @@ function ListBody({ type: outerType, optional, node, ctx }: Props<ListType | Pri
 	const makeListEdit: MakeEdit = useCallback((edit) => {
 		ctx.makeEdit(() => {
 			const newNode = edit(node.range)
-			if (JsonArrayNode.is(newNode) && newNode.children.length === 0 && optional && type.kind === 'list' && (type.lengthRange?.min ?? 0) > 0) {
-				// Remove entire list when empty list is not allowed and field is optional
+			if (JsonArrayNode.is(newNode) && newNode.children.length === 0 && optional) {
+				// Taking the last item out of an optional list takes the list away, which is how it was before
+				// the first item was added. An empty list would look the same and can mean something else.
 				return undefined
 			}
 			return newNode
@@ -1256,10 +1380,16 @@ interface ErrorsProps {
 	ctx: McdocContext
 }
 function Errors({ type, node, ctx }: ErrorsProps) {
+	const embed = useContext(McdocEmbedContext)
 	const errors = useMemo(() => {
 		if (node === undefined) {
 			return []
 		}
+		// An id that the page says exists is not unknown, also when the checker has never heard of it
+		const registry = type.kind === 'string' ? idRegistryOf(type) : undefined
+		const value = JsonStringNode.is(node) ? node.value : undefined
+		const exists = registry !== undefined && value !== undefined
+			&& embed.options?.(registry)?.includes(value.includes(':') ? value : `minecraft:${value}`) === true
 		const errors = ctx.err.errors
 			// Get all errors inside the current node
 			.filter(e => core.Range.containsRange(node.range, e.range, true))
@@ -1267,11 +1397,12 @@ function Errors({ type, node, ctx }: ErrorsProps) {
 			.filter(e => !node.children?.some(c => (c.type === 'item' || c.type === 'pair') && core.Range.containsRange(c.range, e.range, true)))
 			// Filter out "Missing key" errors
 			.filter(e => !(core.Range.length(e.range) === 1 && (type.kind === 'struct' || (type.kind === 'union' && JsonNode.is(node) && (selectUnionMember(type, node) ?? type.members[0]).kind === 'struct'))))
+			.filter(e => !(exists && e.severity < 3))
 		// Hide warnings if there are errors
 		return errors.find(e => e.severity === 3)
 			? errors.filter(e => e.severity === 3)
 			: errors
-	}, [type, node, ctx])
+	}, [type, node, ctx, embed])
 
 	return <>
 		{errors.map(e => <ErrorIndicator error={e} />)}	

@@ -154,6 +154,20 @@ export class SpyglassService {
 		return docAndNode
 	}
 
+	/**
+	 * Checks a text as the file that it would be at an address, and gives what the check found.
+	 * Nothing is kept: the text is not written anywhere and is no document afterwards.
+	 */
+	public async checkContent(uri: string, content: string): Promise<core.DocAndNode | undefined> {
+		const lang = core.fileUtil.extname(uri)?.slice(1) ?? 'txt'
+		await this.service.project.onDidOpen(uri, lang, 1, content)
+		try {
+			return await this.service.project.ensureClientManagedChecked(uri)
+		} finally {
+			this.service.project.onDidClose(uri)
+		}
+	}
+
 	public async readFile(uri: string): Promise<string | undefined> {
 		try {
 			const buffer = await this.service.project.externals.fs.readFile(uri)
@@ -201,11 +215,17 @@ export class SpyglassService {
 		}
 	}
 
-	public async applyEdit(uri: string, edit: (node: core.FileNode<core.AstNode>) => void) {
+	/**
+	 * Changes a document and checks it again. With `amend` the change belongs to the edit before it: undo takes both back in one step.
+	 * Gives the document as it is after the check.
+	 */
+	public async applyEdit(uri: string, edit: (node: core.FileNode<core.AstNode>) => void, amend = false): Promise<core.DocAndNode | undefined> {
 		const document = this.client.documents.get(uri)
 		if (document !== undefined) {
-			document.undoStack.push(document.doc.getText())
-			document.redoStack = []
+			if (!amend) {
+				document.undoStack.push(document.doc.getText())
+				document.redoStack = []
+			}
 			const docAndNode = this.service.project.getClientManaged(uri)
 			if (!docAndNode) {
 				throw new Error(`[Spyglass#applyEdit] Cannot get doc and node: ${uri}`)
@@ -215,7 +235,9 @@ export class SpyglassService {
 			TextDocument.update(document.doc, [{ text: newText }], document.doc.version + 1)
 			await this.service.project.externals.fs.writeFile(uri, document.doc.getText())
 			await this.notifyChange(document.doc)
+			return this.service.project.getClientManaged(uri)
 		}
+		return undefined
 	}
 
 	public formatNode(node: json.JsonNode, uri: string) {
@@ -483,7 +505,7 @@ const initialize: core.ProjectInitializer = async (ctx) => {
 	
 		meta.registerSymbolRegistrar('mcmeta-summary', {
 			checksum: versionChecksum,
-			registrar: customSymbolRegistrar(summary, release),
+			registrar: customSymbolRegistrar(summary, release, version.id),
 		})
 	} catch (e) {
 		logger.error(`Failed to register symbol registrar: ${e}`)
@@ -555,9 +577,10 @@ function registerAttributes(meta: core.MetaRegistry, release: ReleaseVersion, ve
 
 const McmetaSummaryUri = 'mcmeta://summary/registries.json'
 
-function customSymbolRegistrar(summary: McmetaSummary, release: ReleaseVersion): core.SymbolRegistrar {
+function customSymbolRegistrar(summary: McmetaSummary, release: ReleaseVersion, versionId: string): core.SymbolRegistrar {
 	return (symbols, ctx) => {
-		if (checkVersion(release, '26.4')) {
+		// The release can be a patch of the version, such as 26.4.1, which the list of versions does not have
+		if (checkVersion(versionId, '26.4')) {
 			// Hacky fix until spyglass can be updated
 			delete summary.fluids['flowing_lava']
 			delete summary.fluids['flowing_water']
